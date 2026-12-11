@@ -1,0 +1,6 @@
+{
+  "name": "QR Cod",
+  "description": "منصة موحدة لإدارة كروت QR متعددة الخدمات",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": []
+}
