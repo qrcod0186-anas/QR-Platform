@@ -1,0 +1,1508 @@
+```react
+import React, { useState, useMemo, useEffect } from 'react';
+import {
+  QrCode,
+  Car,
+  Smartphone,
+  UserSquare2,
+  UtensilsCrossed,
+  Sparkles,
+  CheckCircle2,
+  Clock,
+  Gift,
+  ArrowRight,
+  AlertCircle,
+  UserPlus,
+  KeyRound,
+  Plus,
+  Search,
+  Filter,
+  ChevronLeft,
+  Settings,
+  Camera,
+  CameraOff,
+  ScanLine,
+  User,
+  WifiOff,
+  Globe,
+  Bell,
+  Lock,
+  ShieldCheck,
+  Home,
+  CreditCard,
+  X,
+  LogIn,
+  Info,
+  RefreshCw,
+} from 'lucide-react';
+
+// ==========================================
+// 1. Types & Interfaces
+// ==========================================
+export type RouteId =
+  | 'welcome'
+  | 'login'
+  | 'register'
+  | 'forgot-password'
+  | 'home'
+  | 'cards'
+  | 'card-details'
+  | 'add-card'
+  | 'profile'
+  | 'settings';
+
+export type ServiceTypeId = 'car' | 'lost-phone' | 'personal' | 'restaurant' | 'future';
+export type CardStatus = 'active' | 'purchased' | 'gifted';
+
+export interface ServiceTypeConfig {
+  id: ServiceTypeId;
+  name: string;
+  shortName: string;
+  description: string;
+  icon: React.FC<{ className?: string }>;
+  colorClass: string;
+  bgClass: string;
+  borderClass: string;
+  isAvailable: boolean;
+}
+
+export interface QRCardItem {
+  id: string;
+  title: string;
+  serviceType: ServiceTypeId;
+  status: CardStatus;
+  qrIdentityCode: string;
+  purchasedAt: string;
+  activatedAt?: string;
+  giftedTo?: string;
+}
+
+export type ToastType = 'info' | 'success' | 'error';
+
+interface ToastState {
+  message: string;
+  type: ToastType;
+}
+
+// ==========================================
+// 2. Service Registry & Status Configuration
+// ==========================================
+export const SERVICE_TYPES: Record<ServiceTypeId, ServiceTypeConfig> = {
+  car: {
+    id: 'car',
+    name: 'كارت السيارة',
+    shortName: 'سيارة',
+    description: 'للتواصل الآمن مع مالك السيارة دون إظهار رقم الهاتف مباشرة.',
+    icon: Car,
+    colorClass: 'text-[#60A5FA]',
+    bgClass: 'bg-[#1D4ED8]/15',
+    borderClass: 'border-[#60A5FA]/35',
+    isAvailable: true,
+  },
+  'lost-phone': {
+    id: 'lost-phone',
+    name: 'كارت الهاتف المفقود',
+    shortName: 'هاتف مفقود',
+    description: 'ملصق ذكي يتيح لمن يعثر على هاتفك التواصل معك لاستعادته.',
+    icon: Smartphone,
+    colorClass: 'text-[#FB7185]',
+    bgClass: 'bg-[#E11D48]/15',
+    borderClass: 'border-[#FB7185]/35',
+    isAvailable: true,
+  },
+  personal: {
+    id: 'personal',
+    name: 'الكارت الشخصي',
+    shortName: 'شخصي',
+    description: 'بطاقة تعريف رقمية قابلة للتحديث في أي وقت دون إعادة الطباعة.',
+    icon: UserSquare2,
+    colorClass: 'text-[#34D399]',
+    bgClass: 'bg-[#059669]/15',
+    borderClass: 'border-[#34D399]/35',
+    isAvailable: true,
+  },
+  restaurant: {
+    id: 'restaurant',
+    name: 'كارت منيو المطعم',
+    shortName: 'منيو مطعم',
+    description: 'قائمة طعام رقمية سريعة الفتح عبر مسح QR للطاولات.',
+    icon: UtensilsCrossed,
+    colorClass: 'text-[#F3D578]',
+    bgClass: 'bg-[#D4AF37]/15',
+    borderClass: 'border-[#D4AF37]/40',
+    isAvailable: true,
+  },
+  future: {
+    id: 'future',
+    name: 'أنواع خدمات مستقبلية',
+    shortName: 'قريباً',
+    description: 'المنصة مصممة لاستيعاب خدمات جديدة مستقبلاً بنفس البنية.',
+    icon: Sparkles,
+    colorClass: 'text-[#C8C0AA]',
+    bgClass: 'bg-white/5',
+    borderClass: 'border-[#D4AF37]/25',
+    isAvailable: false,
+  },
+};
+
+export const STATUS_CONFIG: Record<
+  CardStatus,
+  { label: string; badgeClass: string; icon: React.FC<{ className?: string }>; desc: string }
+> = {
+  active: {
+    label: 'مُفعّل',
+    badgeClass: 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35',
+    icon: CheckCircle2,
+    desc: 'الكارت مرتبط بحسابك ويعمل بشكل نشط.',
+  },
+  purchased: {
+    label: 'تم الشراء (غير مفعّل)',
+    badgeClass: 'bg-[#D4AF37]/15 text-[#F3D578] border border-[#D4AF37]/40',
+    icon: Clock,
+    desc: 'شراء الكارت لا يعني تفعيله تلقائياً. يمكنك تفعيله الآن أو إهداؤه.',
+  },
+  gifted: {
+    label: 'مُهدى لشخص آخر',
+    badgeClass: 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/35',
+    icon: Gift,
+    desc: 'تم إهداء هذا الكارت وبانتظار تفعيله على حساب المستلم.',
+  },
+};
+
+// ==========================================
+// 3. Local Demo Data (Disconnected - Phase 0)
+// ==========================================
+const DEMO_CARDS: QRCardItem[] = [
+  {
+    id: 'c-1',
+    title: 'سيارة العائلة - تويوتا',
+    serviceType: 'car',
+    status: 'active',
+    qrIdentityCode: 'QRC-CAR-8821-A',
+    purchasedAt: '2026-10-12',
+    activatedAt: '2026-10-13',
+  },
+  {
+    id: 'c-2',
+    title: 'هاتف العمل الرئيسي',
+    serviceType: 'lost-phone',
+    status: 'active',
+    qrIdentityCode: 'QRC-PHN-4410-B',
+    purchasedAt: '2026-11-01',
+    activatedAt: '2026-11-02',
+  },
+  {
+    id: 'c-3',
+    title: 'كارت شخصي - معرض التقنية',
+    serviceType: 'personal',
+    status: 'purchased',
+    qrIdentityCode: 'QRC-PRS-9032-C',
+    purchasedAt: '2026-12-05',
+  },
+  {
+    id: 'c-4',
+    title: 'منيو طاولة 12 - الكافيه',
+    serviceType: 'restaurant',
+    status: 'active',
+    qrIdentityCode: 'QRC-RST-5519-D',
+    purchasedAt: '2026-09-20',
+    activatedAt: '2026-09-22',
+  },
+  {
+    id: 'c-5',
+    title: 'كارت سيارة (هدية لأحمد)',
+    serviceType: 'car',
+    status: 'gifted',
+    qrIdentityCode: 'QRC-CAR-1194-E',
+    purchasedAt: '2026-11-28',
+    giftedTo: 'أحمد محمود',
+  },
+];
+
+// ==========================================
+// 4. Shared UI Components (Royal Black & Gold)
+// ==========================================
+interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+  variant?: 'primary' | 'outline' | 'ghost' | 'danger';
+  size?: 'sm' | 'md' | 'lg';
+  fullWidth?: boolean;
+}
+
+const Button: React.FC<ButtonProps> = ({
+  variant = 'primary',
+  size = 'md',
+  fullWidth = false,
+  className = '',
+  children,
+  ...props
+}) => {
+  const base =
+    'inline-flex items-center justify-center gap-2 font-bold rounded-xl transition-all active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed';
+  const variants = {
+    primary:
+      'bg-gradient-to-l from-[#D4AF37] to-[#F3D578] text-[#09090B] hover:brightness-110 shadow-lg shadow-[#D4AF37]/15',
+    outline:
+      'border border-[#D4AF37]/45 text-[#F3D578] bg-[#121216] hover:bg-[#D4AF37]/10 hover:border-[#D4AF37]',
+    ghost: 'text-[#C8C0AA] hover:text-[#F3D578] hover:bg-white/5',
+    danger: 'bg-rose-500/15 text-rose-300 border border-rose-500/40 hover:bg-rose-500/25',
+  };
+  const sizes = {
+    sm: 'text-xs px-3 py-2',
+    md: 'text-sm px-4 py-2.5',
+    lg: 'text-base px-5 py-3',
+  };
+  return (
+    <button
+      className={`${base} ${variants[variant]} ${sizes[size]} ${fullWidth ? 'w-full' : ''} ${className}`}
+      {...props}
+    >
+      {children}
+    </button>
+  );
+};
+
+interface CardProps {
+  children: React.ReactNode;
+  className?: string;
+  onClick?: () => void;
+}
+
+const Card: React.FC<CardProps> = ({ children, className = '', onClick }) => (
+  <div
+    onClick={onClick}
+    className={`bg-gradient-to-br from-[#16161C] to-[#0D0D11] border border-[#D4AF37]/25 rounded-2xl shadow-lg shadow-black/25 transition-all ${
+      onClick ? 'cursor-pointer hover:border-[#D4AF37]/60 hover:from-[#1B1B22] hover:to-[#111116] active:scale-[0.99]' : ''
+    } ${className}`}
+  >
+    {children}
+  </div>
+);
+
+interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
+  label?: string;
+  icon?: React.FC<{ className?: string }>;
+}
+
+const Input: React.FC<InputProps> = ({ label, icon: Icon, className = '', ...props }) => (
+  <div className="space-y-1.5">
+    {label && <label className="block text-xs font-semibold text-[#E5C76B]">{label}</label>}
+    <div className="relative">
+      {Icon && (
+        <Icon className="w-4 h-4 text-[#D4AF37]/75 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+      )}
+      <input
+        className={`w-full bg-[#09090B] border border-[#D4AF37]/30 rounded-xl px-3.5 py-2.5 text-sm text-[#F5F0E1] placeholder:text-[#78715E] focus:outline-none focus:border-[#D4AF37] focus:ring-1 focus:ring-[#D4AF37] transition-colors ${
+          Icon ? 'pr-10' : ''
+        } ${className}`}
+        {...props}
+      />
+    </div>
+  </div>
+);
+
+const Badge: React.FC<{ children: React.ReactNode; className?: string }> = ({
+  children,
+  className = '',
+}) => (
+  <span
+    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${className}`}
+  >
+    {children}
+  </span>
+);
+
+const PhaseZeroBanner: React.FC<{ compact?: boolean }> = ({ compact = false }) => (
+  <div
+    className={`rounded-xl border border-[#D4AF37]/30 bg-[#D4AF37]/10 text-[#F3D578] flex items-start gap-2.5 ${
+      compact ? 'p-3 text-xs' : 'p-4 text-xs sm:text-sm'
+    }`}
+  >
+    <Info className="w-4 h-4 shrink-0 mt-0.5 text-[#D4AF37]" />
+    <p className="leading-relaxed text-[#E5D7AA]">
+      <strong className="text-[#F3D578]">المرحلة صفر (عرض واجهات فقط):</strong> التطبيق غير متصل
+      بقاعدة البيانات أو المصادقة الحقيقية حالياً. جميع البيانات المعروضة تجريبية محلية.
+    </p>
+  </div>
+);
+
+const LoadingState: React.FC = () => (
+  <div className="space-y-3 py-6">
+    <div className="h-24 rounded-2xl bg-white/5 animate-pulse border border-[#D4AF37]/15" />
+    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <div className="h-20 rounded-2xl bg-white/5 animate-pulse border border-[#D4AF37]/15" />
+      <div className="h-20 rounded-2xl bg-white/5 animate-pulse border border-[#D4AF37]/15" />
+    </div>
+  </div>
+);
+
+const EmptyState: React.FC<{
+  title: string;
+  description: string;
+  actionLabel?: string;
+  onAction?: () => void;
+}> = ({ title, description, actionLabel, onAction }) => (
+  <Card className="p-8 text-center flex flex-col items-center justify-center space-y-3">
+    <div className="w-14 h-14 rounded-2xl bg-[#D4AF37]/10 border border-[#D4AF37]/30 text-[#D4AF37] flex items-center justify-center">
+      <QrCode className="w-7 h-7" />
+    </div>
+    <h3 className="text-base font-bold text-[#F5E6B8]">{title}</h3>
+    <p className="text-xs text-[#A69E88] max-w-xs leading-relaxed">{description}</p>
+    {actionLabel && onAction && (
+      <Button size="sm" onClick={onAction}>
+        <Plus className="w-4 h-4" />
+        {actionLabel}
+      </Button>
+    )}
+  </Card>
+);
+
+const ErrorState: React.FC<{ onRetry: () => void }> = ({ onRetry }) => (
+  <Card className="p-8 text-center flex flex-col items-center justify-center space-y-3 border-rose-500/40 bg-rose-950/20">
+    <div className="w-14 h-14 rounded-2xl bg-rose-500/15 border border-rose-500/35 text-rose-400 flex items-center justify-center">
+      <AlertCircle className="w-7 h-7" />
+    </div>
+    <h3 className="text-base font-bold text-rose-200">تعذر تحميل البيانات</h3>
+    <p className="text-xs text-rose-200/75 max-w-xs">
+      هذه محاكاة لحالة الخطأ في المرحلة صفر. يمكنك المحاولة مرة أخرى للعودة للوضع الطبيعي.
+    </p>
+    <Button variant="outline" size="sm" onClick={onRetry}>
+      <RefreshCw className="w-4 h-4" />
+      إعادة المحاولة
+    </Button>
+  </Card>
+);
+
+const Modal: React.FC<{
+  isOpen: boolean;
+  onClose: () => void;
+  title: string;
+  children: React.ReactNode;
+}> = ({ isOpen, onClose, title, children }) => {
+  if (!isOpen) return null;
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs">
+      <div className="bg-[#121216] border border-[#D4AF37]/40 rounded-2xl w-full max-w-md p-5 space-y-4 shadow-2xl">
+        <div className="flex items-center justify-between border-b border-[#D4AF37]/20 pb-3">
+          <h3 className="text-base font-bold text-[#F3D578]">{title}</h3>
+          <button
+            onClick={onClose}
+            className="text-[#A69E88] hover:text-[#F3D578] p-1 rounded-lg transition-colors"
+            aria-label="إغلاق"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+};
+
+// ==========================================
+// 5. Pages
+// ==========================================
+
+// 1. Welcome Page
+const WelcomePage: React.FC<{ onNavigate: (r: RouteId) => void }> = ({ onNavigate }) => (
+  <div className="min-h-[80vh] flex flex-col items-center justify-center text-center space-y-6 py-8">
+    <div className="relative">
+      <div className="w-24 h-24 rounded-3xl bg-gradient-to-br from-[#D4AF37]/25 to-[#09090B] border-2 border-[#D4AF37] flex items-center justify-center shadow-2xl shadow-[#D4AF37]/20">
+        <QrCode className="w-12 h-12 text-[#F3D578]" />
+      </div>
+    </div>
+
+    <div className="space-y-2 max-w-md">
+      <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-[#F3D578]">
+        QR Cod
+      </h1>
+      <p className="text-sm sm:text-base text-[#C8C0AA] leading-relaxed">
+        منصتك الموحدة لإدارة كروت QR متعددة الخدمات من حساب واحد — للسيارة، الهاتف المفقود،
+        التعريف الشخصي، ومنيو المطاعم.
+      </p>
+    </div>
+
+    <div className="w-full max-w-xs space-y-3 pt-2">
+      <Button fullWidth size="lg" onClick={() => onNavigate('login')}>
+        <LogIn className="w-5 h-5" />
+        تسجيل الدخول
+      </Button>
+      <Button fullWidth size="lg" variant="outline" onClick={() => onNavigate('home')}>
+        معاينة التطبيق (المرحلة صفر)
+      </Button>
+    </div>
+
+    <div className="max-w-md w-full pt-4">
+      <PhaseZeroBanner compact />
+    </div>
+  </div>
+);
+
+// 2. Login Page
+const LoginPage: React.FC<{
+  onNavigate: (r: RouteId) => void;
+  showToast: (msg: string, type?: ToastType) => void;
+}> = ({ onNavigate, showToast }) => {
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!email.trim() || !password.trim()) {
+      setError('يرجى إدخال البريد الإلكتروني وكلمة المرور.');
+      return;
+    }
+    setError('');
+    showToast('واجهة تسجيل الدخول غير متصلة بالمصادقة الحقيقية في المرحلة صفر.', 'info');
+  };
+
+  return (
+    <div className="space-y-5 max-w-md mx-auto py-4">
+      <button
+        onClick={() => onNavigate('welcome')}
+        className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#C8C0AA] hover:text-[#F3D578] transition-colors"
+      >
+        <ArrowRight className="w-4 h-4" />
+        العودة
+      </button>
+
+      <div className="space-y-1">
+        <h2 className="text-2xl font-extrabold text-[#F3D578]">تسجيل الدخول</h2>
+        <p className="text-sm text-[#A69E88]">واجهة جاهزة للربط بخدمة المصادقة في المرحلة القادمة.</p>
+      </div>
+
+      <PhaseZeroBanner compact />
+
+      <Card className="p-5 sm:p-6">
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <Input
+            label="البريد الإلكتروني"
+            type="email"
+            placeholder="name@example.com"
+            dir="ltr"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+          />
+          <Input
+            label="كلمة المرور"
+            type="password"
+            placeholder="••••••••"
+            dir="ltr"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+
+          {error && (
+            <div className="p-3 rounded-xl bg-rose-950/40 border border-rose-500/40 text-rose-200 text-xs font-medium flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+              {error}
+            </div>
+          )}
+
+          <div className="flex items-center justify-between text-xs pt-1">
+            <button
+              type="button"
+              onClick={() => onNavigate('forgot-password')}
+              className="font-semibold text-[#F3D578] hover:underline"
+            >
+              نسيت كلمة المرور؟
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('register')}
+              className="font-semibold text-[#C8C0AA] hover:text-[#F3D578] transition-colors"
+            >
+              إنشاء حساب جديد
+            </button>
+          </div>
+
+          <Button type="submit" fullWidth size="lg">
+            <LogIn className="w-4 h-4" />
+            دخول (غير متصل بعد)
+          </Button>
+        </form>
+      </Card>
+    </div>
+  );
+};
+
+// 3. Register Page
+const RegisterPage: React.FC<{
+  onNavigate: (r: RouteId) => void;
+  showToast: (msg: string, type?: ToastType) => void;
+}> = ({ onNavigate, showToast }) => {
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim() || !email.trim() || !password.trim()) {
+      setError('يرجى تعبئة جميع الحقول المطلوبة.');
+      return;
+    }
+    setError('');
+    showToast('إنشاء الحساب الفعلي سيتم عند ربط قاعدة البيانات لاحقاً.', 'info');
+  };
+
+  return (
+    <div className="space-y-5 max-w-md mx-auto py-4">
+      <button
+        onClick={() => onNavigate('welcome')}
+        className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#C8C0AA] hover:text-[#F3D578] transition-colors"
+      >
+        <ArrowRight className="w-4 h-4" />
+        العودة
+      </button>
+
+      <div className="space-y-1">
+        <h2 className="text-2xl font-extrabold text-[#F3D578]">إنشاء حساب جديد</h2>
+        <p className="text-sm text-[#A69E88]">حساب واحد لإدارة جميع كروت QR الخاصة بك.</p>
+      </div>
+
+      <Card className="p-5 sm:p-6">
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <Input
+            label="الاسم الكامل"
+            placeholder="أدخل اسمك الكامل"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+          <Input
+            label="البريد الإلكتروني"
+            type="email"
+            placeholder="name@example.com"
+            dir="ltr"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+          />
+          <Input
+            label="كلمة المرور"
+            type="password"
+            placeholder="••••••••"
+            dir="ltr"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+
+          {error && (
+            <div className="p-3 rounded-xl bg-rose-950/40 border border-rose-500/40 text-rose-200 text-xs font-medium flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+              {error}
+            </div>
+          )}
+
+          <Button type="submit" fullWidth size="lg">
+            <UserPlus className="w-4 h-4" />
+            إنشاء الحساب (غير متصل بعد)
+          </Button>
+        </form>
+      </Card>
+
+      <p className="text-center text-xs text-[#A69E88]">
+        لديك حساب بالفعل؟{' '}
+        <button
+          onClick={() => onNavigate('login')}
+          className="font-bold text-[#F3D578] hover:underline"
+        >
+          تسجيل الدخول
+        </button>
+      </p>
+    </div>
+  );
+};
+
+// 4. Forgot Password Page
+const ForgotPasswordPage: React.FC<{
+  onNavigate: (r: RouteId) => void;
+  showToast: (msg: string, type?: ToastType) => void;
+}> = ({ onNavigate, showToast }) => {
+  const [email, setEmail] = useState('');
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!email.trim()) {
+      showToast('يرجى إدخال البريد الإلكتروني أولاً.', 'error');
+      return;
+    }
+    showToast('طلب الاستعادة سيتم تفعيله عند الربط بخدمة المصادقة.', 'info');
+  };
+
+  return (
+    <div className="space-y-5 max-w-md mx-auto py-4">
+      <button
+        onClick={() => onNavigate('login')}
+        className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#C8C0AA] hover:text-[#F3D578] transition-colors"
+      >
+        <ArrowRight className="w-4 h-4" />
+        العودة لتسجيل الدخول
+      </button>
+
+      <div className="space-y-1">
+        <div className="w-12 h-12 rounded-2xl bg-[#D4AF37]/15 text-[#F3D578] border border-[#D4AF37]/30 flex items-center justify-center mb-3">
+          <KeyRound className="w-6 h-6" />
+        </div>
+        <h2 className="text-2xl font-extrabold text-[#F3D578]">استعادة كلمة المرور</h2>
+        <p className="text-sm text-[#A69E88]">
+          أدخل بريدك الإلكتروني وسنرسل رابط إعادة التعيين عند تفعيل الخدمة في المرحلة القادمة.
+        </p>
+      </div>
+
+      <Card className="p-5 sm:p-6">
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <Input
+            label="البريد الإلكتروني"
+            type="email"
+            placeholder="name@example.com"
+            dir="ltr"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+          />
+          <Button type="submit" fullWidth size="lg">
+            إرسال رابط الاستعادة
+          </Button>
+        </form>
+      </Card>
+    </div>
+  );
+};
+
+// 5. Home Page
+const HomePage: React.FC<{
+  cards: QRCardItem[];
+  onNavigate: (r: RouteId, cardId?: string) => void;
+}> = ({ cards, onNavigate }) => {
+  const [viewMode, setViewMode] = useState<'normal' | 'loading' | 'empty' | 'error'>('normal');
+
+  const activeCount = cards.filter((c) => c.status === 'active').length;
+  const purchasedCount = cards.filter((c) => c.status === 'purchased').length;
+  const giftedCount = cards.filter((c) => c.status === 'gifted').length;
+
+  return (
+    <div className="space-y-5">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 className="text-2xl font-extrabold text-[#F3D578]">مرحباً بك في QR Cod</h2>
+          <p className="text-sm text-[#A69E88]">ملخص كروتك الذكية وإجراءاتك السريعة.</p>
+        </div>
+        <Button onClick={() => onNavigate('add-card')} variant="primary">
+          <Plus className="w-4 h-4" />
+          إضافة / مسح كارت
+        </Button>
+      </div>
+
+      <PhaseZeroBanner compact />
+
+      {/* UI State Tester (Phase 0 preview helper) */}
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span className="text-[#A69E88] font-semibold">معاينة حالات الواجهة:</span>
+        {(['normal', 'loading', 'empty', 'error'] as const).map((m) => (
+          <button
+            key={m}
+            onClick={() => setViewMode(m)}
+            className={`px-2.5 py-1 rounded-lg font-semibold border transition-colors ${
+              viewMode === m
+                ? 'bg-[#D4AF37] text-[#09090B] border-[#D4AF37]'
+                : 'bg-[#121216] text-[#C8C0AA] border-[#D4AF37]/25 hover:border-[#D4AF37]/60'
+            }`}
+          >
+            {m === 'normal' ? 'طبيعي' : m === 'loading' ? 'تحميل' : m === 'empty' ? 'فارغ' : 'خطأ'}
+          </button>
+        ))}
+      </div>
+
+      {viewMode === 'loading' && <LoadingState />}
+      {viewMode === 'error' && <ErrorState onRetry={() => setViewMode('normal')} />}
+      {viewMode === 'empty' && (
+        <EmptyState
+          title="لا توجد كروت حتى الآن"
+          description="ابدأ بمسح رمز QR المطبوع على كارتك الأول لإضافته إلى حسابك."
+          actionLabel="إضافة كارت جديد"
+          onAction={() => onNavigate('add-card')}
+        />
+      )}
+
+      {viewMode === 'normal' && (
+        <>
+          {/* Summary Stats */}
+          <div className="relative grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+            <div className="pointer-events-none absolute -top-6 right-1/4 w-32 h-32 bg-[#D4AF37]/10 blur-3xl rounded-full" />
+            <Card className="p-3 relative">
+              <p className="text-[11px] font-semibold text-[#A69E88]">إجمالي الكروت</p>
+              <p className="text-xl font-extrabold text-[#F5F0E1] mt-0.5">{cards.length}</p>
+            </Card>
+            <Card className="p-3 relative border-emerald-500/35 from-emerald-950/30 to-[#0D0D11]">
+              <p className="text-[11px] font-semibold text-emerald-300">مُفعّلة</p>
+              <p className="text-xl font-extrabold text-emerald-200 mt-0.5">{activeCount}</p>
+            </Card>
+            <Card className="p-3 relative border-[#D4AF37]/40 from-[#D4AF37]/15 to-[#0D0D11]">
+              <p className="text-[11px] font-semibold text-[#F3D578]">بانتظار التفعيل</p>
+              <p className="text-xl font-extrabold text-[#F5E6B8] mt-0.5">{purchasedCount}</p>
+            </Card>
+            <Card className="p-3 relative border-indigo-500/35 from-indigo-950/30 to-[#0D0D11]">
+              <p className="text-[11px] font-semibold text-indigo-300">مُهداة</p>
+              <p className="text-xl font-extrabold text-indigo-200 mt-0.5">{giftedCount}</p>
+            </Card>
+          </div>
+
+          {/* Recent Cards */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-[#F3D578]">أحدث الكروت</h3>
+              <button
+                onClick={() => onNavigate('cards')}
+                className="text-xs font-bold text-[#E5C76B] hover:text-[#F3D578] hover:underline flex items-center gap-1"
+              >
+                عرض الكل
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {cards.slice(0, 4).map((card) => {
+                const svc = SERVICE_TYPES[card.serviceType];
+                const status = STATUS_CONFIG[card.status];
+                const Icon = svc.icon;
+                const StatusIcon = status.icon;
+                return (
+                  <Card
+                    key={card.id}
+                    onClick={() => onNavigate('card-details', card.id)}
+                    className="p-3 flex items-center gap-3"
+                  >
+                    <div
+                      className={`w-10 h-10 rounded-xl ${svc.bgClass} ${svc.colorClass} border ${svc.borderClass} flex items-center justify-center shrink-0`}
+                    >
+                      <Icon className="w-5 h-5" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <h4 className="text-xs font-bold text-[#F5F0E1] truncate">{card.title}</h4>
+                      </div>
+                      <p className="text-[11px] text-[#A69E88] mt-0.5">{svc.name}</p>
+                      <div className="mt-1.5">
+                        <Badge className={status.badgeClass}>
+                          <StatusIcon className="w-3 h-3" />
+                          {status.label}
+                        </Badge>
+                      </div>
+                    </div>
+                    <ChevronLeft className="w-4 h-4 text-[#D4AF37]/70 shrink-0" />
+                  </Card>
+                );
+              })}
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+};
+
+// 6. My Cards Page
+const CardsPage: React.FC<{
+  cards: QRCardItem[];
+  onNavigate: (r: RouteId, cardId?: string) => void;
+}> = ({ cards, onNavigate }) => {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | CardStatus>('all');
+  const [serviceFilter, setServiceFilter] = useState<'all' | ServiceTypeId>('all');
+
+  const filteredCards = useMemo(() => {
+    return cards.filter((c) => {
+      const matchSearch =
+        c.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        c.qrIdentityCode.toLowerCase().includes(searchQuery.toLowerCase());
+      const matchStatus = statusFilter === 'all' || c.status === statusFilter;
+      const matchService = serviceFilter === 'all' || c.serviceType === serviceFilter;
+      return matchSearch && matchStatus && matchService;
+    });
+  }, [cards, searchQuery, statusFilter, serviceFilter]);
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 className="text-2xl font-extrabold text-[#F3D578]">كروتي</h2>
+          <p className="text-sm text-[#A69E88]">
+            يمكنك امتلاك عدد غير محدود من الكروت، وأكثر من كارت من نفس النوع.
+          </p>
+        </div>
+        <Button onClick={() => onNavigate('add-card')} variant="primary" size="sm">
+          <Plus className="w-4 h-4" />
+          إضافة كارت
+        </Button>
+      </div>
+
+      {/* Search & Filters */}
+      <Card className="p-4 space-y-3">
+        <Input
+          label="بحث بالاسم أو رمز هوية QR"
+          placeholder="ابحث مثل: سيارة أو QRC-..."
+          icon={Search}
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+        />
+        <div className="flex items-center gap-2 pt-1 overflow-x-auto pb-1">
+          <Filter className="w-4 h-4 text-[#D4AF37] shrink-0" />
+          {([
+            { id: 'all', label: 'الكل' },
+            { id: 'active', label: 'مُفعّل' },
+            { id: 'purchased', label: 'غير مفعّل' },
+            { id: 'gifted', label: 'مُهدى' },
+          ] as const).map((f) => (
+            <button
+              key={f.id}
+              onClick={() => setStatusFilter(f.id)}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                statusFilter === f.id
+                  ? 'bg-[#D4AF37] text-[#09090B] font-bold'
+                  : 'bg-white/5 text-[#C8C0AA] hover:bg-[#D4AF37]/15 hover:text-[#F3D578]'
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+          <button
+            onClick={() => setServiceFilter('all')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold border whitespace-nowrap shrink-0 transition-colors ${
+              serviceFilter === 'all'
+                ? 'bg-[#D4AF37]/20 text-[#F3D578] border-[#D4AF37]/50'
+                : 'bg-[#09090B] text-[#A69E88] border-[#D4AF37]/20 hover:border-[#D4AF37]/50'
+            }`}
+          >
+            جميع الأنواع
+          </button>
+          {Object.values(SERVICE_TYPES)
+            .filter((s) => s.isAvailable)
+            .map((s) => (
+              <button
+                key={s.id}
+                onClick={() => setServiceFilter(s.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border whitespace-nowrap shrink-0 transition-colors ${
+                  serviceFilter === s.id
+                    ? `${s.bgClass} ${s.colorClass} ${s.borderClass}`
+                    : 'bg-[#09090B] text-[#A69E88] border-[#D4AF37]/20 hover:border-[#D4AF37]/50'
+                }`}
+              >
+                {s.shortName}
+              </button>
+            ))}
+        </div>
+      </Card>
+
+      {filteredCards.length === 0 ? (
+        <EmptyState
+          title="لا توجد نتائج مطابقة"
+          description="جرب تغيير كلمات البحث أو إزالة الفلاتر الحالية."
+        />
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {filteredCards.map((card) => {
+            const svc = SERVICE_TYPES[card.serviceType];
+            const status = STATUS_CONFIG[card.status];
+            const Icon = svc.icon;
+            const StatusIcon = status.icon;
+            return (
+              <Card
+                key={card.id}
+                onClick={() => onNavigate('card-details', card.id)}
+                className="p-3 space-y-2"
+              >
+                <div className="flex items-center gap-2.5">
+                  <div
+                    className={`w-9 h-9 rounded-xl ${svc.bgClass} ${svc.colorClass} border ${svc.borderClass} flex items-center justify-center shrink-0`}
+                  >
+                    <Icon className="w-4 h-4" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <h3 className="text-xs font-bold text-[#F5F0E1] truncate">{card.title}</h3>
+                    <p className="text-[11px] text-[#C8C0AA]">{svc.name}</p>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between pt-2 border-t border-[#D4AF37]/15">
+                  <Badge className={status.badgeClass}>
+                    <StatusIcon className="w-3 h-3" />
+                    {status.label}
+                  </Badge>
+                  <span className="text-[11px] font-semibold text-[#F3D578] flex items-center gap-0.5">
+                    التفاصيل
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </span>
+                </div>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
+
+// 7. Card Details Page
+const CardDetailsPage: React.FC<{
+  card?: QRCardItem;
+  onNavigate: (r: RouteId) => void;
+  showToast: (msg: string, type?: ToastType) => void;
+}> = ({ card, onNavigate, showToast }) => {
+  const [isGiftModalOpen, setIsGiftModalOpen] = useState(false);
+
+  if (!card) {
+    return (
+      <EmptyState
+        title="الكارت غير موجود"
+        description="لم يتم العثور على الكارت المحدد."
+        actionLabel="العودة إلى كروتي"
+        onAction={() => onNavigate('cards')}
+      />
+    );
+  }
+
+  const svc = SERVICE_TYPES[card.serviceType];
+  const status = STATUS_CONFIG[card.status];
+  const Icon = svc.icon;
+  const StatusIcon = status.icon;
+
+  return (
+    <div className="space-y-5">
+      <button
+        onClick={() => onNavigate('cards')}
+        className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#C8C0AA] hover:text-[#F3D578] transition-colors"
+      >
+        <ArrowRight className="w-4 h-4" />
+        العودة إلى كروتي
+      </button>
+
+      {/* Main Card Header */}
+      <Card className="p-5 sm:p-6">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+          <div
+            className={`w-16 h-16 rounded-2xl ${svc.bgClass} ${svc.colorClass} border ${svc.borderClass} flex items-center justify-center shrink-0`}
+          >
+            <Icon className="w-8 h-8" />
+          </div>
+          <div className="flex-1 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-xl font-extrabold text-[#F3D578]">{card.title}</h2>
+              <Badge className={status.badgeClass}>
+                <StatusIcon className="w-3.5 h-3.5" />
+                {status.label}
+              </Badge>
+            </div>
+            <p className="text-sm text-[#E5C76B]">{svc.name}</p>
+            <p className="text-xs text-[#A69E88]">{status.desc}</p>
+          </div>
+        </div>
+      </Card>
+
+      {/* QR Identity Card */}
+      <Card className="p-4 space-y-2.5">
+        <div className="flex items-center gap-2 text-xs font-bold text-[#F3D578]">
+          <QrCode className="w-4 h-4 text-[#D4AF37]" />
+          هوية الكارت المستقلة (QR Identity)
+        </div>
+        <div className="bg-[#09090B] border border-[#D4AF37]/30 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <p className="text-xs font-semibold text-[#E5C76B]">معرف الكارت مخفي لحماية الخصوصية</p>
+            <p className="text-[11px] text-[#A69E88] mt-0.5">
+              مرتبط بالكارت المطبوع ولا يُعرض كرابط ثابت
+            </p>
+          </div>
+          <Badge className="bg-white/5 text-[#C8C0AA] border border-[#D4AF37]/25 w-fit">
+            ليس رابطاً ثابتاً للمشاركة
+          </Badge>
+        </div>
+        <p className="text-[11px] text-[#A69E88] leading-relaxed">
+          مسح هذا الكارت بكاميرا الهاتف يفتح صفحة الخدمة العامة المستقلة دون الحاجة لتثبيت التطبيق أو
+          تسجيل الدخول. لا يتم استبدال الكارت المطبوع برابط قابل للمشاركة.
+        </p>
+      </Card>
+
+      {/* Metadata & Gift Info */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <Card className="p-5 space-y-3">
+          <h3 className="text-sm font-bold text-[#F3D578]">معلومات الكارت</h3>
+          <div className="space-y-2 text-sm">
+            <div className="flex justify-between">
+              <span className="text-[#A69E88]">تاريخ الشراء:</span>
+              <span className="font-semibold text-[#F5F0E1]">{card.purchasedAt}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-[#A69E88]">تاريخ التفعيل:</span>
+              <span className="font-semibold text-[#F5F0E1]">
+                {card.activatedAt || 'لم يُفعّل بعد'}
+              </span>
+            </div>
+            {card.giftedTo && (
+              <div className="flex justify-between">
+                <span className="text-[#A69E88]">مُهدى إلى:</span>
+                <span className="font-semibold text-indigo-300">{card.giftedTo}</span>
+              </div>
+            )}
+          </div>
+        </Card>
+
+        <Card className="p-5 space-y-3">
+          <h3 className="text-sm font-bold text-[#F3D578]">الإهداء والتفعيل</h3>
+          <p className="text-xs text-[#A69E88] leading-relaxed">
+            شراء الكارت لا يعني تفعيله تلقائياً. يمكنك إهداء هذا الكارت لشخص آخر ليقوم بتفعيله على
+            حسابه الخاص.
+          </p>
+          <div className="flex flex-wrap gap-2 pt-1">
+            {card.status === 'purchased' && (
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() =>
+                  showToast('التفعيل الفعلي سيتم عند ربط قاعدة البيانات في المرحلة القادمة.', 'info')
+                }
+              >
+                تفعيل على حسابي
+              </Button>
+            )}
+            <Button size="sm" variant="outline" onClick={() => setIsGiftModalOpen(true)}>
+              <Gift className="w-4 h-4" />
+              خيارات الإهداء
+            </Button>
+          </div>
+        </Card>
+      </div>
+
+      {/* Placeholder Service Settings */}
+      <Card className="p-5 border-dashed border-[#D4AF37]/35 bg-[#121216]/70 space-y-2">
+        <div className="flex items-center gap-2 text-sm font-bold text-[#F3D578]">
+          <Settings className="w-4 h-4 text-[#D4AF37]" />
+          إعدادات وحقول بيانات الخدمة ({svc.name})
+        </div>
+        <p className="text-xs text-[#A69E88] leading-relaxed">
+          تم إرجاء نماذج إدخال البيانات النهائية لهذه الخدمة إلى المرحلة التالية بعد اعتماد الحقول
+          التفصيلية لكل خدمة بصورة مستقلة.
+        </p>
+      </Card>
+
+      <Modal
+        isOpen={isGiftModalOpen}
+        onClose={() => setIsGiftModalOpen(false)}
+        title="إهداء الكارت"
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-[#C8C0AA] leading-relaxed">
+            عند إهداء الكارت{' '}
+            <span className="font-bold font-mono text-[#F3D578]">{card.qrIdentityCode}</span> سيتمكن
+            المستلم من ربطه وتفعيله على حسابه الشخصي في QR Cod.
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" size="sm" onClick={() => setIsGiftModalOpen(false)}>
+              إلغاء
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => {
+                setIsGiftModalOpen(false);
+                showToast('خاصية الإهداء ستُفعّل عند ربط قاعدة البيانات.', 'info');
+              }}
+            >
+              تأكيد الإهداء
+            </Button>
+          </div>
+        </div>
+      </Modal>
+    </div>
+  );
+};
+
+// 8. Add Card / QR Scanner Page
+const AddCardPage: React.FC<{
+  onNavigate: (r: RouteId) => void;
+  showToast: (msg: string, type?: ToastType) => void;
+}> = ({ onNavigate, showToast }) => {
+  const [cameraAvailable, setCameraAvailable] = useState(false);
+  const [manualCode, setManualCode] = useState('');
+
+  const handleManualSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!manualCode.trim()) {
+      showToast('يرجى إدخال رمز هوية الكارت أولاً.', 'error');
+      return;
+    }
+    showToast('ربط الكارت الفعلي سيتم عند اتصال قاعدة البيانات في المرحلة القادمة.', 'info');
+  };
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <h2 className="text-2xl font-extrabold text-[#F3D578]">إضافة كارت جديد</h2>
+        <p className="text-sm text-[#A69E88]">
+          امسح رمز QR المطبوع على الكارت أو أدخل رمز الهوية يدوياً.
+        </p>
+      </div>
+
+      {/* Camera Toggle for Phase 0 Preview */}
+      <div className="flex items-center justify-between bg-[#121216] p-3.5 rounded-xl border border-[#D4AF37]/25">
+        <span className="text-xs font-semibold text-[#E5C76B]">
+          محاكاة حالة الكاميرا (جاهز لتكامل Capacitor):
+        </span>
+        <button
+          onClick={() => setCameraAvailable((prev) => !prev)}
+          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+            cameraAvailable
+              ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35'
+              : 'bg-rose-500/15 text-rose-300 border border-rose-500/35'
+          }`}
+        >
+          {cameraAvailable ? 'إيقاف (غير متاحة)' : 'محاكاة كاميرا متاحة'}
+        </button>
+      </div>
+
+      {/* Scanner Box */}
+      <Card className="overflow-hidden">
+        {cameraAvailable ? (
+          <div className="relative bg-[#09090B] aspect-square max-h-80 w-full flex flex-col items-center justify-center text-white p-6">
+            <div className="w-48 h-48 border-2 border-[#D4AF37] rounded-3xl relative flex items-center justify-center">
+              <ScanLine className="w-16 h-16 text-[#F3D578]/80 animate-pulse" />
+            </div>
+            <p className="text-xs text-[#C8C0AA] mt-4">
+              واجهة مسح QR جاهزة للربط مع إضافة الكاميرا في Capacitor.
+            </p>
+          </div>
+        ) : (
+          <div className="p-8 text-center flex flex-col items-center justify-center space-y-3 bg-[#121216]">
+            <div className="w-16 h-16 rounded-2xl bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/30 flex items-center justify-center">
+              <CameraOff className="w-8 h-8" />
+            </div>
+            <h3 className="text-base font-bold text-[#F5E6B8]">الكاميرا غير متاحة حالياً</h3>
+            <p className="text-xs text-[#A69E88] max-w-xs leading-relaxed">
+              قد تكون صلاحية الكاميرا غير مفعّلة أو أنك تتصفح من جهاز لا يدعم الكاميرا المباشرة. سيتم
+              تفعيل مسح الكاميرا الأصلي عند التغليف عبر Capacitor.
+            </p>
+            <Button variant="outline" size="sm" onClick={() => setCameraAvailable(true)}>
+              <Camera className="w-4 h-4" />
+              تجربة واجهة الماسح
+            </Button>
+          </div>
+        )}
+      </Card>
+
+      {/* Manual Code Input */}
+      <Card className="p-5">
+        <form onSubmit={handleManualSubmit} className="space-y-3">
+          <Input
+            label="أو أدخل رمز هوية QR يدوياً"
+            placeholder="مثال: QRC-CAR-8821-A"
+            dir="ltr"
+            value={manualCode}
+            onChange={(e) => setManualCode(e.target.value)}
+          />
+          <Button type="submit" fullWidth>
+            التحقق من الكارت
+          </Button>
+        </form>
+      </Card>
+
+      <div className="text-center">
+        <button
+          onClick={() => onNavigate('cards')}
+          className="text-xs font-semibold text-[#C8C0AA] hover:text-[#F3D578] transition-colors"
+        >
+          العودة إلى قائمة كروتي
+        </button>
+      </div>
+    </div>
+  );
+};
+
+// 9. Profile Page
+const ProfilePage: React.FC<{ onNavigate: (r: RouteId) => void }> = ({ onNavigate }) => (
+  <div className="space-y-5">
+    <div>
+      <h2 className="text-2xl font-extrabold text-[#F3D578]">الملف الشخصي</h2>
+      <p className="text-sm text-[#A69E88]">إدارة بيانات حسابك وتفضيلاته.</p>
+    </div>
+
+    <div className="bg-[#121216] border border-[#D4AF37]/30 text-[#F5F0E1] rounded-2xl p-5 flex items-center gap-4">
+      <div className="w-14 h-14 rounded-2xl bg-[#D4AF37]/15 border border-[#D4AF37]/35 flex items-center justify-center shrink-0">
+        <User className="w-7 h-7 text-[#F3D578]" />
+      </div>
+      <div className="flex-1 min-w-0">
+        <h3 className="text-base font-bold text-[#F3D578]">مستخدم تجريبي (غير مسجل)</h3>
+        <p className="text-xs text-[#C8C0AA] mt-0.5 flex items-center gap-1.5">
+          <WifiOff className="w-3.5 h-3.5 text-[#D4AF37]" />
+          المصادقة غير متصلة في المرحلة صفر
+        </p>
+      </div>
+    </div>
+
+    <Card className="divide-y divide-[#D4AF37]/15">
+      <div className="p-4 flex items-center justify-between">
+        <span className="text-sm text-[#C8C0AA]">حالة الربط بالخادم</span>
+        <Badge className="bg-[#D4AF37]/15 text-[#F3D578] border border-[#D4AF37]/40">
+          غير متصل (Phase 0)
+        </Badge>
+      </div>
+      <div className="p-4 flex items-center justify-between">
+        <span className="text-sm text-[#C8C0AA]">عدد الكروت التجريبية</span>
+        <span className="text-sm font-bold text-[#F5F0E1]">{DEMO_CARDS.length} كروت</span>
+      </div>
+      <div className="p-4 flex items-center justify-between">
+        <span className="text-sm text-[#C8C0AA]">نوع الحساب</span>
+        <span className="text-sm font-semibold text-[#F5F0E1]">حساب مستخدم موحد</span>
+      </div>
+    </Card>
+
+    <div className="flex flex-col sm:flex-row gap-3">
+      <Button variant="primary" fullWidth onClick={() => onNavigate('login')}>
+        <LogIn className="w-4 h-4" />
+        الذهاب لصفحة تسجيل الدخول
+      </Button>
+      <Button variant="outline" fullWidth onClick={() => onNavigate('settings')}>
+        <Settings className="w-4 h-4" />
+        إعدادات التطبيق
+      </Button>
+    </div>
+  </div>
+);
+
+// 10. Settings Page
+const SettingsPage: React.FC<{
+  onNavigate: (r: RouteId) => void;
+  showToast: (msg: string, type?: ToastType) => void;
+}> = ({ onNavigate, showToast }) => {
+  const [pushEnabled, setPushEnabled] = useState(true);
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <h2 className="text-2xl font-extrabold text-[#F3D578]">الإعدادات</h2>
+        <p className="text-sm text-[#A69E88]">إعدادات التطبيق والخصوصية والتجهيز لـ Android.</p>
+      </div>
+
+      <Card className="divide-y divide-[#D4AF37]/15">
+        <div className="p-4 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-[#D4AF37]/15 text-[#F3D578] border border-[#D4AF37]/30 flex items-center justify-center">
+              <Globe className="w-5 h-5" />
+            </div>
+            <div>
+              <p className="text-sm font-bold text-[#F5F0E1]">اللغة والاتجاه</p>
+              <p className="text-xs text-[#A69E88]">العربية (RTL) افتراضياً</p>
+            </div>
+          </div>
+          <Badge className="bg-white/5 text-[#E5C76B] border border-[#D4AF37]/30">مفعل</Badge>
+        </div>
+
+        <div className="p-4 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-[#D4AF37]/15 text-[#F3D578] border border-[#D4AF37]/30 flex items-center justify-center">
+              <Bell className="w-5 h-5" />
+            </div>
+            <div>
+              <p className="text-sm font-bold text-[#F5F0E1]">إشعارات الهاتف</p>
+              <p className="text-xs text-[#A69E88]">جاهزة للتكامل عبر Capacitor</p>
+            </div>
+          </div>
+          <button
+            onClick={() => {
+              setPushEnabled((p) => !p);
+              showToast('إشعارات النظام الأصلية ستُفعّل عند تغليف Android.', 'info');
+            }}
+            className={`w-11 h-6 rounded-full transition-colors p-0.5 ${
+              pushEnabled ? 'bg-[#D4AF37]' : 'bg-white/15'
+            }`}
+            aria-label="تفعيل الإشعارات"
+          >
+            <div
+              className={`w-5 h-5 rounded-full bg-[#09090B] shadow-xs transition-transform ${
+                pushEnabled ? '-translate-x-5' : 'translate-x-0'
+              }`}
+            />
+          </button>
+        </div>
+
+        <div className="p-4 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 flex items-center justify-center">
+              <Lock className="w-5 h-5" />
+            </div>
+            <div>
+              <p className="text-sm font-bold text-[#F5F0E1]">الخصوصية والأمان</p>
+              <p className="text-xs text-[#A69E88]">لا توجد مفاتيح أو بيانات اعتماد في الواجهة</p>
+            </div>
+          </div>
+          <ShieldCheck className="w-5 h-5 text-emerald-400" />
+        </div>
+      </Card>
+
+      <PhaseZeroBanner />
+
+      <div className="text-center pt-2">
+        <button
+          onClick={() => onNavigate('welcome')}
+          className="text-xs font-semibold text-[#A69E88] hover:text-[#F3D578] transition-colors"
+        >
+          QR Cod • المرحلة صفر (0.1.0-alpha)
+        </button>
+      </div>
+    </div>
+  );
+};
+
+// ==========================================
+// 6. Main App Shell & Navigation
+// ==========================================
+export default function App() {
+  const [route, setRoute] = useState<RouteId>('home');
+  const [selectedCardId, setSelectedCardId] = useState<string | undefined>(DEMO_CARDS[0].id);
+  const [toast, setToast] = useState<ToastState | null>(null);
+
+  const showToast = (message: string, type: ToastType = 'info') => {
+    setToast({ message, type });
+  };
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(null), 3200);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  const navigate = (nextRoute: RouteId, cardId?: string) => {
+    if (cardId) setSelectedCardId(cardId);
+    setRoute(nextRoute);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const selectedCard = DEMO_CARDS.find((c) => c.id === selectedCardId);
+  const isAuthScreen = ['welcome', 'login', 'register', 'forgot-password'].includes(route);
+
+  const navItems: { id: RouteId; label: string; icon: React.FC<{ className?: string }> }[] = [
+    { id: 'home', label: 'الرئيسية', icon: Home },
+    { id: 'cards', label: 'كروتي', icon: CreditCard },
+    { id: 'add-card', label: 'مسح QR', icon: QrCode },
+    { id: 'profile', label: 'حسابي', icon: User },
+    { id: 'settings', label: 'الإعدادات', icon: Settings },
+  ];
+
+  return (
+    <div dir="rtl" className="min-h-screen bg-[#09090B] text-[#F5F0E1] font-sans flex flex-col">
+      {/* Top Bar */}
+      {!isAuthScreen && (
+        <header className="sticky top-0 z-30 bg-[#09090B]/90 backdrop-blur-md border-b border-[#D4AF37]/20">
+          <div className="max-w-5xl mx-auto px-4 h-16 flex items-center justify-between">
+            <button
+              onClick={() => navigate('home')}
+              className="flex items-center gap-2.5 text-[#F3D578]"
+            >
+              <div className="w-9 h-9 rounded-xl bg-[#D4AF37]/15 border border-[#D4AF37]/40 flex items-center justify-center">
+                <QrCode className="w-5 h-5" />
+              </div>
+              <span className="text-lg font-extrabold tracking-tight">QR Cod</span>
+            </button>
+
+            <nav className="hidden md:flex items-center gap-1">
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const active = route === item.id || (item.id === 'cards' && route === 'card-details');
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => navigate(item.id)}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors ${
+                      active
+                        ? 'bg-[#D4AF37]/15 text-[#F3D578] border border-[#D4AF37]/35'
+                        : 'text-[#C8C0AA] hover:text-[#F3D578] hover:bg-white/5'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4" />
+                    {item.label}
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+        </header>
+      )}
+
+      {/* Main Content */}
+      <main className="flex-1 max-w-5xl w-full mx-auto px-4 py-6 pb-24 md:pb-8">
+        {route === 'welcome' && <WelcomePage onNavigate={navigate} />}
+        {route === 'login' && <LoginPage onNavigate={navigate} showToast={showToast} />}
+        {route === 'register' && <RegisterPage onNavigate={navigate} showToast={showToast} />}
+        {route === 'forgot-password' && (
+          <ForgotPasswordPage onNavigate={navigate} showToast={showToast} />
+        )}
+        {route === 'home' && <HomePage cards={DEMO_CARDS} onNavigate={navigate} />}
+        {route === 'cards' && <CardsPage cards={DEMO_CARDS} onNavigate={navigate} />}
+        {route === 'card-details' && (
+          <CardDetailsPage card={selectedCard} onNavigate={navigate} showToast={showToast} />
+        )}
+        {route === 'add-card' && <AddCardPage onNavigate={navigate} showToast={showToast} />}
+        {route === 'profile' && <ProfilePage onNavigate={navigate} />}
+        {route === 'settings' && <SettingsPage onNavigate={navigate} showToast={showToast} />}
+      </main>
+
+      {/* Mobile Bottom Navigation */}
+      {!isAuthScreen && (
+        <nav
+          className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[#09090B]/95 backdrop-blur-md border-t border-[#D4AF37]/25 px-2 pt-2"
+          style={{ paddingBottom: 'max(0.6rem, env(safe-area-inset-bottom))' }}
+        >
+          <div className="flex items-end justify-around">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = route === item.id || (item.id === 'cards' && route === 'card-details');
+              const isScan = item.id === 'add-card';
+
+              if (isScan) {
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => navigate(item.id)}
+                    className="flex flex-col items-center -mt-7 gap-1 px-2"
+                    aria-label={item.label}
+                  >
+                    <div className="w-14 h-14 rounded-full bg-gradient-to-br from-[#F3D578] to-[#D4AF37] text-[#09090B] shadow-lg shadow-[#D4AF37]/30 border-4 border-[#09090B] flex items-center justify-center active:scale-95 transition-transform">
+                      <Icon className="w-6 h-6" />
+                    </div>
+                    <span className="text-[10px] font-bold text-[#F3D578]">{item.label}</span>
+                  </button>
+                );
+              }
+
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => navigate(item.id)}
+                  className={`flex flex-col items-center gap-1 px-3 py-2 rounded-xl text-[10px] font-bold transition-colors ${
+                    active ? 'text-[#F3D578]' : 'text-[#A69E88] hover:text-[#E5C76B]'
+                  }`}
+                >
+                  <Icon className="w-5 h-5" />
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      )}
+
+      {/* Toast Notification */}
+      {toast && (
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 w-[90%] max-w-sm">
+          <div
+            className={`px-4 py-3 rounded-xl text-xs font-semibold border shadow-xl flex items-center gap-2 ${
+              toast.type === 'error'
+                ? 'bg-rose-950/95 border-rose-500/50 text-rose-200'
+                : 'bg-[#121216]/95 border-[#D4AF37]/50 text-[#F3D578]'
+            }`}
+          >
+            <Info className="w-4 h-4 shrink-0" />
+            <span>{toast.message}</span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+```

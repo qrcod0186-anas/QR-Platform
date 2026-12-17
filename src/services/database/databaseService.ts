@@ -118,7 +118,6 @@ function mapRpcRowToQrCard(raw: unknown): QrCard | null {
       requireScannerConfirmation: false,
       notifyOnScan: false,
     },
-    isDemoData: false,
   };
 }
 

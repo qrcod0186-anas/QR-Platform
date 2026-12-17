@@ -1,0 +1,8 @@
+{
+	"appId": "com.manas.qreza",
+	"appName": "QREZA",
+	"webDir": "dist",
+	"android": {
+		"allowMixedContent": false
+	}
+}

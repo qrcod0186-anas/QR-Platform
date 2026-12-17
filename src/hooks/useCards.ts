@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { databaseService } from '../services/database/databaseService';
-import { DEMO_CARDS } from '../services/demo/demoData';
-import type { CardPrivacySettings, CardSummaryMetrics, QrCard } from '../types/card.types';
+import type { CardSummaryMetrics, QrCard } from '../types/card.types';
 import type { AsyncViewState } from '../types/ui.types';
 import type { AuthMode } from '../types/user.types';
 
@@ -28,13 +27,6 @@ export function useCards(authMode: AuthMode) {
   }, []);
 
   useEffect(() => {
-    if (authMode === 'demo_preview') {
-      setCards(DEMO_CARDS);
-      setCardsErrorMessage(null);
-      setViewState('ready');
-      return;
-    }
-
     if (authMode === 'authenticated') {
       void loadRealCards();
       return;
@@ -72,57 +64,7 @@ export function useCards(authMode: AuthMode) {
     [cards]
   );
 
-  const toggleCardSettingLocal = useCallback(
-    (cardId: string, key: keyof CardPrivacySettings) => {
-      if (authMode !== 'demo_preview') {
-        return;
-      }
-      setCards((prev) =>
-        prev.map((card) => {
-          if (card.id !== cardId) return card;
-          return {
-            ...card,
-            settings: {
-              ...card.settings,
-              [key]: !card.settings[key],
-            },
-          };
-        })
-      );
-    },
-    [authMode]
-  );
-
-  const toggleCardPauseLocal = useCallback(
-    (cardId: string) => {
-      if (authMode !== 'demo_preview') {
-        return;
-      }
-      setCards((prev) =>
-        prev.map((card) => {
-          if (card.id !== cardId) return card;
-          if (card.status === 'active') {
-            return { ...card, status: 'paused' };
-          }
-          if (card.status === 'paused') {
-            return { ...card, status: 'active' };
-          }
-          return card;
-        })
-      );
-    },
-    [authMode]
-  );
-
   const reloadCards = useCallback(() => {
-    if (authMode === 'demo_preview') {
-      setViewState('loading');
-      window.setTimeout(() => {
-        setViewState('ready');
-      }, 600);
-      return;
-    }
-
     if (authMode === 'authenticated') {
       void loadRealCards();
     }
@@ -133,10 +75,7 @@ export function useCards(authMode: AuthMode) {
     summary,
     viewState,
     cardsErrorMessage,
-    setViewState,
     getCardById,
-    toggleCardSettingLocal,
-    toggleCardPauseLocal,
     reloadCards,
   };
 }

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
 import { authService } from '../services/auth/authService';
-import { DEMO_USER_PROFILE } from '../services/demo/demoData';
 import type {
   AuthMode,
   ForgotPasswordPayload,
@@ -50,8 +49,8 @@ export function useAuth() {
         return;
       }
 
-      setAuthMode((prev) => (prev === 'demo_preview' ? 'demo_preview' : 'unauthenticated'));
-      setUser((prev) => (prev?.isDemoData ? prev : null));
+      setAuthMode('unauthenticated');
+      setUser(null);
       setSessionErrorMessage(null);
     },
     []
@@ -74,19 +73,7 @@ export function useAuth() {
 
     const unsubscribe = authService.subscribeToAuthChanges((snapshot) => {
       if (!active) return;
-      setAuthMode((currentMode) => {
-        if (currentMode === 'demo_preview' && snapshot.status === 'unauthenticated') {
-          return currentMode;
-        }
-        return currentMode;
-      });
-      if (snapshot.status !== 'unauthenticated') {
-        applySessionSnapshot(snapshot);
-      } else {
-        setAuthMode((prev) => (prev === 'demo_preview' ? 'demo_preview' : 'unauthenticated'));
-        setUser((prev) => (prev?.isDemoData ? prev : null));
-        setSessionErrorMessage(null);
-      }
+      applySessionSnapshot(snapshot);
     });
 
     return () => {
@@ -188,22 +175,13 @@ export function useAuth() {
     return result;
   }, []);
 
-  const enterDemoPreview = useCallback(() => {
-    setAuthMode('demo_preview');
-    setUser(DEMO_USER_PROFILE);
-    setSessionErrorMessage(null);
-    setAuthFeedback(null);
-  }, []);
-
-  const signOutOrExitDemo = useCallback(async () => {
-    if (authMode !== 'demo_preview') {
-      await authService.signOut();
-    }
+  const signOut = useCallback(async () => {
+    await authService.signOut();
     setAuthMode('unauthenticated');
     setUser(null);
     setSessionErrorMessage(null);
     setAuthFeedback(null);
-  }, [authMode]);
+  }, []);
 
   return {
     authMode,
@@ -218,7 +196,6 @@ export function useAuth() {
     attemptSignIn,
     attemptSignUp,
     attemptPasswordReset,
-    enterDemoPreview,
-    signOutOrExitDemo,
+    signOut,
   };
 }

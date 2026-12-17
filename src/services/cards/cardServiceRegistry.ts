@@ -29,7 +29,7 @@ class CardServiceRegistry {
       this.definitions.get(normalizedTypeId) ?? {
         typeId,
         titleAr: 'خدمة مخصصة',
-        shortDescriptionAr: 'نوع خدمة قابل للتوسع مسجل ضمن منصة QR Cod.',
+        shortDescriptionAr: 'نوع خدمة قابل للتوسع مسجل ضمن منصة QREZA.',
         categoryLabelAr: 'خدمة إضافية',
         iconName: 'layers',
         accentClass: 'text-slate-700 dark:text-slate-300',

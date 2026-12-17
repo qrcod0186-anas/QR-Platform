@@ -1,6 +1,5 @@
 import React from 'react';
 import { LogOut, Mail, MapPin, Phone, Settings, User as UserIcon } from 'lucide-react';
-import { AlertBanner } from '../../components/ui/AlertBanner';
 import { Button } from '../../components/ui/Button';
 import { SurfaceCard } from '../../components/ui/SurfaceCard';
 import type { CardSummaryMetrics } from '../../types/card.types';
@@ -10,7 +9,6 @@ import { formatArabicDate } from '../../utils/formatters';
 
 interface ProfilePageProps {
   user: UserProfile;
-  isDemoMode: boolean;
   summary: CardSummaryMetrics;
   onNavigate: (route: AppRoute) => void;
   onSignOut: () => void;
@@ -18,20 +16,12 @@ interface ProfilePageProps {
 
 export const ProfilePage: React.FC<ProfilePageProps> = ({
   user,
-  isDemoMode,
   summary,
   onNavigate,
   onSignOut,
 }) => {
   return (
     <div className="space-y-6">
-      {isDemoMode && (
-        <AlertBanner
-          variant="info"
-          title="ملف شخصي تجريبي محلي"
-          message="البيانات المعروضة هنا هي بيانات محلية للمعاينة فقط، وليست بيانات حساب حقيقي."
-        />
-      )}
 
       <div className="grid gap-6 lg:grid-cols-12">
         <SurfaceCard padding="lg" className="space-y-5 lg:col-span-7">
@@ -45,11 +35,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               </h2>
               <p className="text-xs text-[#A69E88]">
                 عضو منذ {formatArabicDate(user.createdAt)} ·{' '}
-                {isDemoMode
-                  ? 'حساب تجريبي'
-                  : user.accountStatus === 'active'
-                    ? 'حساب نشط'
-                    : user.accountStatus}
+                {user.accountStatus === 'active' ? 'حساب نشط' : user.accountStatus}
               </p>
             </div>
           </div>
@@ -74,7 +60,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 <span className="block font-mono font-semibold text-[#F5F0E1] tabular-nums" dir="ltr">
                   {user.phone || 'غير محدد'}
                 </span>
-                {!isDemoMode && user.phoneSource === 'metadata_temp' && (
+                {user.phoneSource === 'metadata_temp' && (
                   <span className="block text-xs text-[#F3D578]">
                     عرض مؤقت من بيانات التسجيل — غير محفوظ في سجل الملف الشخصي
                   </span>
@@ -129,7 +115,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 onClick={onSignOut}
                 leadingIcon={<LogOut className="h-4 w-4" aria-hidden="true" />}
               >
-                {isDemoMode ? 'العودة إلى شاشات الدخول' : 'تسجيل الخروج'}
+                تسجيل الخروج
               </Button>
             </div>
           </SurfaceCard>

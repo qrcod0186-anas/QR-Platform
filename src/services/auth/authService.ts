@@ -109,7 +109,6 @@ function mapUserProfile(authUser: User, profileRow: RawProfileRow): UserProfile 
     city: profileRow.city ?? undefined,
     accountStatus: profileRow.account_status ?? 'inactive',
     createdAt: profileRow.created_at ?? authUser.created_at,
-    isDemoData: false,
   };
 }
 

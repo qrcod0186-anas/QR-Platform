@@ -3,8 +3,7 @@ export type AuthMode =
   | 'unauthenticated'
   | 'authenticated'
   | 'inactive_account'
-  | 'connection_error'
-  | 'demo_preview';
+  | 'connection_error';
 
 export type AccountStatus = 'active' | 'inactive' | 'suspended' | string;
 
@@ -17,7 +16,6 @@ export interface UserProfile {
   city?: string;
   accountStatus: AccountStatus;
   createdAt: string;
-  isDemoData: boolean;
 }
 
 export interface LoginPayload {

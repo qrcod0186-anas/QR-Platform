@@ -35,8 +35,6 @@ export interface VehicleProfile {
 
 export interface QrCard {
   id: string;
-  /** Independent printed QR identity code (optional; only used in local DEMO preview, never qr_token_hash) */
-  qrIdentity?: string;
   serialNumber: string;
   type: CardTypeId;
   title: string;
@@ -54,7 +52,6 @@ export interface QrCard {
   /** Indicates whether service-specific data will be configured in a future service schema phase */
   serviceSchemaStatus: 'pending_schema' | 'configured';
   settings: CardPrivacySettings;
-  isDemoData: boolean;
 }
 
 export interface CardSummaryMetrics {

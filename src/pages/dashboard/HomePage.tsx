@@ -14,7 +14,6 @@ import { cn } from '../../utils/cn';
 
 interface HomePageProps {
   userName: string;
-  isDemoMode: boolean;
   summary: CardSummaryMetrics;
   cards: QrCard[];
   viewState: AsyncViewState;
@@ -27,7 +26,6 @@ interface HomePageProps {
 
 export const HomePage: React.FC<HomePageProps> = ({
   userName,
-  isDemoMode,
   summary,
   cards,
   viewState,
@@ -196,13 +194,6 @@ export const HomePage: React.FC<HomePageProps> = ({
           </SurfaceCard>
         </section>
       </div>
-
-      {isDemoMode && (
-        <AlertBanner
-          variant="info"
-          message="أنت تتصفح الآن وضع المعاينة المحلية ببيانات تجريبية معزولة تمامًا عن قاعدة البيانات الحقيقية."
-        />
-      )}
     </div>
   );
 };

@@ -10,12 +10,10 @@ import type { AsyncViewState } from '../../types/ui.types';
 import { cn } from '../../utils/cn';
 
 interface MyCardsPageProps {
-  isDemoMode: boolean;
   cards: QrCard[];
   viewState: AsyncViewState;
   cardsErrorMessage: string | null;
   hideSensitiveSerial: boolean;
-  onChangeViewState: (state: AsyncViewState) => void;
   onReload: () => void;
   onSelectCard: (cardId: string) => void;
   onNavigate: (route: AppRoute) => void;
@@ -30,12 +28,10 @@ const STATUS_FILTERS: Array<{ value: 'all' | CardStatus; labelAr: string }> = [
 ];
 
 export const MyCardsPage: React.FC<MyCardsPageProps> = ({
-  isDemoMode,
   cards,
   viewState,
   cardsErrorMessage,
   hideSensitiveSerial,
-  onChangeViewState,
   onReload,
   onSelectCard,
   onNavigate,
@@ -61,8 +57,7 @@ export const MyCardsPage: React.FC<MyCardsPageProps> = ({
       if (query) {
         const matchesTitle = card.title.toLowerCase().includes(query);
         const matchesSerial = card.serialNumber.toLowerCase().includes(query);
-        const matchesQr = (card.qrIdentity ?? '').toLowerCase().includes(query);
-        if (!matchesTitle && !matchesSerial && !matchesQr) return false;
+        if (!matchesTitle && !matchesSerial) return false;
       }
       return true;
     });
@@ -132,7 +127,7 @@ export const MyCardsPage: React.FC<MyCardsPageProps> = ({
         </div>
       </div>
 
-      {/* Interactive Status Filter Tabs & Optional Demo State Switcher */}
+      {/* Interactive Status Filter Tabs */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div
           role="tablist"
@@ -160,25 +155,6 @@ export const MyCardsPage: React.FC<MyCardsPageProps> = ({
             );
           })}
         </div>
-
-        {isDemoMode && (
-          <div className="flex items-center gap-2 text-xs">
-            <label htmlFor="view-state-preview" className="text-[#A69E88] whitespace-nowrap">
-              حالة العرض:
-            </label>
-            <select
-              id="view-state-preview"
-              value={viewState}
-              onChange={(e) => onChangeViewState(e.target.value as AsyncViewState)}
-              className="min-h-[38px] rounded-lg border border-[#D4AF37]/30 bg-[#09090B] px-2.5 text-xs text-[#F5F0E1] focus:border-[#D4AF37] focus-visible:outline-2 focus-visible:outline-[#D4AF37]"
-            >
-              <option value="ready">بيانات تجريبية</option>
-              <option value="loading">حالة التحميل</option>
-              <option value="empty">حالة الفراغ</option>
-              <option value="error">حالة الخطأ</option>
-            </select>
-          </div>
-        )}
       </div>
 
       {/* Main Content Area by View State */}
@@ -191,8 +167,8 @@ export const MyCardsPage: React.FC<MyCardsPageProps> = ({
             cardsErrorMessage ??
             'تعذر جلب قائمة الكروت حاليًا. يرجى التحقق من الاتصال والمحاولة مرة أخرى.'
           }
-          onAction={() => (isDemoMode ? onChangeViewState('ready') : onReload())}
-          actionLabel={isDemoMode ? 'العودة للبيانات التجريبية' : 'إعادة المحاولة'}
+          onAction={onReload}
+          actionLabel="إعادة المحاولة"
         />
       ) : viewState === 'empty' || filteredCards.length === 0 ? (
         <EmptyState

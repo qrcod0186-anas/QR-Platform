@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowLeft, Eye, QrCode, ShieldCheck, Gift } from 'lucide-react';
+import { ArrowLeft, QrCode, ShieldCheck, Gift } from 'lucide-react';
 import { QrCodMark } from '../../assets/QrCodMark';
 import { CardTypeIcon } from '../../components/cards/CardTypeIcon';
 import { AlertBanner } from '../../components/ui/AlertBanner';
@@ -14,14 +14,12 @@ interface WelcomePageProps {
   isSupabaseConfigured: boolean;
   configErrorMessage: string | null;
   onNavigateAuth: (route: AuthRoute) => void;
-  onEnterDemoPreview: () => void;
 }
 
 export const WelcomePage: React.FC<WelcomePageProps> = ({
   isSupabaseConfigured,
   configErrorMessage,
   onNavigateAuth,
-  onEnterDemoPreview,
 }) => {
   const catalog = cardServiceRegistry.getAll();
 
@@ -50,7 +48,7 @@ export const WelcomePage: React.FC<WelcomePageProps> = ({
               </h1>
 
               <p className="max-w-xl text-base leading-relaxed text-[#C8C0AA]">
-                تمنحك منصة <strong className="font-bold text-[#F3D578]">QR Cod</strong>{' '}
+                تمنحك منصة <strong className="font-bold text-[#F3D578]">QREZA</strong>{' '}
                 التحكم الكامل في كروتك المطبوعة بمختلف أنواعها. يحمل كل كارت هوية QR مستقلة وبيانات
                 وإعدادات خاصة به، مع إمكانية التفعيل أو الإهداء لمستخدم آخر في أي وقت.
               </p>
@@ -99,15 +97,6 @@ export const WelcomePage: React.FC<WelcomePageProps> = ({
               >
                 إنشاء حساب جديد
               </Button>
-
-              <Button
-                size="lg"
-                variant="ghost"
-                onClick={onEnterDemoPreview}
-                leadingIcon={<Eye className="h-4 w-4" aria-hidden="true" />}
-              >
-                معاينة واجهات التطبيق (تجريبي)
-              </Button>
             </div>
           </div>
 
@@ -151,8 +140,8 @@ export const WelcomePage: React.FC<WelcomePageProps> = ({
 
             <p className="border-t border-[#D4AF37]/15 pt-3 text-xs leading-relaxed text-[#A69E88]">
               {isSupabaseConfigured
-                ? 'خدمة المصادقة مهيأة للاتصال. يمكنك تسجيل الدخول أو استكشاف وضع المعاينة المنفصل.'
-                : 'بيئة المعاينة التجريبية متاحة بشكل منفصل تمامًا عن حسابات المستخدمين الحقيقية.'}
+                ? 'خدمة المصادقة مهيأة للاتصال. يمكنك تسجيل الدخول أو إنشاء حساب جديد للوصول إلى كروتك.'
+                : 'يرجى ضبط إعدادات الاتصال بالخادم لتفعيل تسجيل الدخول وإدارة الكروت.'}
             </p>
           </SurfaceCard>
         </div>

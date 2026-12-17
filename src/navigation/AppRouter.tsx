@@ -37,8 +37,7 @@ export const AppRouter: React.FC = () => {
     attemptSignIn,
     attemptSignUp,
     attemptPasswordReset,
-    enterDemoPreview,
-    signOutOrExitDemo,
+    signOut,
   } = useAuth();
 
   const {
@@ -46,23 +45,15 @@ export const AppRouter: React.FC = () => {
     summary,
     viewState,
     cardsErrorMessage,
-    setViewState,
     getCardById,
-    toggleCardSettingLocal,
-    toggleCardPauseLocal,
     reloadCards,
   } = useCards(authMode);
 
   const { currentRoute, selectedCardId, navigate, openCardDetails, goBack } =
     useNavigation('welcome');
 
-  const handleEnterDemo = () => {
-    enterDemoPreview();
-    navigate('home');
-  };
-
-  const handleSignOutOrExitDemo = async () => {
-    await signOutOrExitDemo();
+  const handleSignOut = async () => {
+    await signOut();
     navigate('welcome');
   };
 
@@ -116,7 +107,7 @@ export const AppRouter: React.FC = () => {
               <Button
                 fullWidth
                 variant="secondary"
-                onClick={() => void handleSignOutOrExitDemo()}
+                onClick={() => void handleSignOut()}
                 leadingIcon={<LogOut className="h-4 w-4" aria-hidden="true" />}
               >
                 تسجيل الخروج
@@ -132,7 +123,7 @@ export const AppRouter: React.FC = () => {
   if (authMode === 'connection_error') {
     return (
       <AuthLayout title="تعذر الاتصال بالخادم">
-        <div className="mx-auto w-full max-w-md space-y-4">
+        <div className="mx-auto w-full max-w-md">
           <ErrorState
             title="فشل التحقق من الجلسة"
             description={
@@ -142,11 +133,6 @@ export const AppRouter: React.FC = () => {
             actionLabel="إعادة المحاولة"
             onAction={() => void restoreSession()}
           />
-          <div className="text-center">
-            <Button variant="ghost" onClick={handleEnterDemo}>
-              فتح وضع المعاينة المحلية (DEMO)
-            </Button>
-          </div>
         </div>
       </AuthLayout>
     );
@@ -197,13 +183,10 @@ export const AppRouter: React.FC = () => {
             isSupabaseConfigured={isSupabaseConfigured}
             configErrorMessage={configErrorMessage}
             onNavigateAuth={handleNavigateAuth}
-            onEnterDemoPreview={handleEnterDemo}
           />
         );
     }
   }
-
-  const isDemoMode = authMode === 'demo_preview';
 
   const activeAppRoute: AppRoute =
     currentRoute === 'welcome' ||
@@ -219,16 +202,14 @@ export const AppRouter: React.FC = () => {
     <AppShellLayout
       currentRoute={activeAppRoute}
       userName={user.fullName}
-      isDemoMode={isDemoMode}
       showBackButton={activeAppRoute === 'card_details'}
       onBack={goBack}
       onNavigate={handleNavigateApp}
-      onSignOut={() => void handleSignOutOrExitDemo()}
+      onSignOut={() => void handleSignOut()}
     >
       {activeAppRoute === 'home' && (
         <HomePage
           userName={user.fullName}
-          isDemoMode={isDemoMode}
           summary={summary}
           cards={cards}
           viewState={viewState}
@@ -242,12 +223,10 @@ export const AppRouter: React.FC = () => {
 
       {activeAppRoute === 'my_cards' && (
         <MyCardsPage
-          isDemoMode={isDemoMode}
           cards={cards}
           viewState={viewState}
           cardsErrorMessage={cardsErrorMessage}
           hideSensitiveSerial={settings.hideSensitivePreviewInList}
-          onChangeViewState={setViewState}
           onReload={reloadCards}
           onSelectCard={openCardDetails}
           onNavigate={handleNavigateApp}
@@ -257,8 +236,6 @@ export const AppRouter: React.FC = () => {
       {activeAppRoute === 'card_details' && (
         <CardDetailsPage
           card={selectedCard}
-          onToggleSetting={toggleCardSettingLocal}
-          onTogglePause={toggleCardPauseLocal}
           onNavigate={handleNavigateApp}
         />
       )}
@@ -268,10 +245,9 @@ export const AppRouter: React.FC = () => {
       {activeAppRoute === 'profile' && (
         <ProfilePage
           user={user}
-          isDemoMode={isDemoMode}
           summary={summary}
           onNavigate={handleNavigateApp}
-          onSignOut={() => void handleSignOutOrExitDemo()}
+          onSignOut={() => void handleSignOut()}
         />
       )}
 

@@ -4,8 +4,8 @@
  * will be bound during the Capacitor integration phase.
  */
 export const CAPACITOR_PREP_CONFIG = {
-  appId: 'com.qrcod.app',
-  appName: 'QR Cod',
+  appId: 'com.manas.qreza',
+  appName: 'QREZA',
   webDir: 'dist',
   android: {
     allowMixedContent: false,

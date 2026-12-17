@@ -9,7 +9,6 @@ import type { AppRoute } from '../types/navigation.types';
 interface AppShellLayoutProps {
   currentRoute: AppRoute;
   userName: string;
-  isDemoMode: boolean;
   showBackButton?: boolean;
   onBack?: () => void;
   onNavigate: (route: AppRoute) => void;
@@ -20,7 +19,6 @@ interface AppShellLayoutProps {
 export const AppShellLayout: React.FC<AppShellLayoutProps> = ({
   currentRoute,
   userName,
-  isDemoMode,
   showBackButton = false,
   onBack,
   onNavigate,
@@ -34,7 +32,6 @@ export const AppShellLayout: React.FC<AppShellLayoutProps> = ({
       <DesktopSidebar
         currentRoute={currentRoute}
         userName={userName}
-        isDemoMode={isDemoMode}
         onNavigate={onNavigate}
         onSignOut={onSignOut}
       />
@@ -64,11 +61,6 @@ export const AppShellLayout: React.FC<AppShellLayoutProps> = ({
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
-              {isDemoMode && (
-                <span className="hidden text-xs font-medium text-[#E5C76B] sm:inline">
-                  معاينة تجريبية محلية
-                </span>
-              )}
               <button
                 type="button"
                 onClick={() => onNavigate('settings')}

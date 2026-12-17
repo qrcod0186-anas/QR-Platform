@@ -24,7 +24,7 @@ export const AuthLayout: React.FC<AuthLayoutProps> = ({
           <div className="flex items-center gap-2.5">
             <QrCodMark className="h-8 w-8" />
             <span className="text-lg font-extrabold tracking-tight text-[#F3D578] whitespace-nowrap">
-              QR Cod
+              QREZA
             </span>
           </div>
 
@@ -39,7 +39,7 @@ export const AuthLayout: React.FC<AuthLayoutProps> = ({
             </button>
           ) : (
             <span className="text-xs font-medium text-[#A69E88]">
-              المرحلة صفر
+              إدارة الكروت الذكية
             </span>
           )}
         </div>

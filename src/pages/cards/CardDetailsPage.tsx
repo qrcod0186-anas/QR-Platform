@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Copy, Gift, PauseCircle, PlayCircle, QrCode, Shield } from 'lucide-react';
+import { Check, Copy, Gift, QrCode, Shield } from 'lucide-react';
 import { CardTypeIcon } from '../../components/cards/CardTypeIcon';
 import { AlertBanner } from '../../components/ui/AlertBanner';
 import { Button } from '../../components/ui/Button';
@@ -8,25 +8,21 @@ import { EmptyState } from '../../components/ui/StateViews';
 import { SurfaceCard } from '../../components/ui/SurfaceCard';
 import { ToggleSwitch } from '../../components/ui/ToggleSwitch';
 import { cardServiceRegistry } from '../../services/cards/cardServiceRegistry';
-import type { CardPrivacySettings, QrCard } from '../../types/card.types';
+import type { QrCard } from '../../types/card.types';
 import type { AppRoute } from '../../types/navigation.types';
 import { cn } from '../../utils/cn';
 import { formatArabicDate, getCardStatusMeta } from '../../utils/formatters';
 
 interface CardDetailsPageProps {
   card: QrCard | undefined;
-  onToggleSetting: (cardId: string, key: keyof CardPrivacySettings) => void;
-  onTogglePause: (cardId: string) => void;
   onNavigate: (route: AppRoute) => void;
 }
 
 export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
   card,
-  onToggleSetting,
-  onTogglePause,
   onNavigate,
 }) => {
-  const [copiedField, setCopiedField] = useState<'qr' | 'serial' | null>(null);
+  const [copiedSerial, setCopiedSerial] = useState(false);
   const [isGiftModalOpen, setIsGiftModalOpen] = useState(false);
 
   if (!card) {
@@ -46,11 +42,11 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
   const isVehicleCard = card.type === 'vehicle' || card.serviceCode === 'car';
   const vehicleProfile = card.vehicleProfile ?? null;
 
-  const handleCopy = async (value: string, field: 'qr' | 'serial') => {
+  const handleCopySerial = async (value: string) => {
     try {
       await navigator.clipboard.writeText(value);
-      setCopiedField(field);
-      window.setTimeout(() => setCopiedField(null), 1800);
+      setCopiedSerial(true);
+      window.setTimeout(() => setCopiedSerial(false), 1800);
     } catch {
       // Clipboard unavailable in restricted context
     }
@@ -90,22 +86,6 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
           </div>
 
           <div className="flex flex-wrap gap-2.5">
-            {card.isDemoData && (card.status === 'active' || card.status === 'paused') && (
-              <Button
-                variant="outline"
-                onClick={() => onTogglePause(card.id)}
-                leadingIcon={
-                  card.status === 'active' ? (
-                    <PauseCircle className="h-4 w-4" aria-hidden="true" />
-                  ) : (
-                    <PlayCircle className="h-4 w-4" aria-hidden="true" />
-                  )
-                }
-              >
-                {card.status === 'active' ? 'إيقاف مؤقت' : 'إعادة تفعيل'}
-              </Button>
-            )}
-
             <Button
               variant="secondary"
               onClick={() => setIsGiftModalOpen(true)}
@@ -118,40 +98,17 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
 
         {/* Card Serial & Dates Metadata (never displays qr_token_hash) */}
         <div className="grid gap-4 border-t border-[#D4AF37]/15 pt-5 sm:grid-cols-3">
-          {card.qrIdentity ? (
-            <div className="space-y-1">
-              <p className="text-xs text-[#A69E88]">هوية QR المستقلة (تجريبي)</p>
-              <div className="flex items-center gap-2">
-                <code className="font-mono text-sm font-semibold text-[#F5F0E1] tabular-nums" dir="ltr">
-                  {card.qrIdentity}
-                </code>
-                <button
-                  type="button"
-                  onClick={() => handleCopy(card.qrIdentity!, 'qr')}
-                  aria-label="نسخ هوية QR"
-                  className="flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg text-[#A69E88] hover:bg-white/5 hover:text-[#F3D578] cursor-pointer"
-                >
-                  {copiedField === 'qr' ? (
-                    <Check className="h-4 w-4 text-emerald-300" />
-                  ) : (
-                    <Copy className="h-4 w-4" />
-                  )}
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-1">
-              <p className="text-xs text-[#A69E88]">الخدمة المرتبطة</p>
-              <p className="text-sm font-bold text-[#F5F0E1]">
-                {serviceTitle}
-                {card.serviceCode && (
-                  <span className="mr-2 font-mono text-xs font-normal text-[#A69E88]" dir="ltr">
-                    ({card.serviceCode})
-                  </span>
-                )}
-              </p>
-            </div>
-          )}
+          <div className="space-y-1">
+            <p className="text-xs text-[#A69E88]">الخدمة المرتبطة</p>
+            <p className="text-sm font-bold text-[#F5F0E1]">
+              {serviceTitle}
+              {card.serviceCode && (
+                <span className="mr-2 font-mono text-xs font-normal text-[#A69E88]" dir="ltr">
+                  ({card.serviceCode})
+                </span>
+              )}
+            </p>
+          </div>
 
           <div className="space-y-1">
             <p className="text-xs text-[#A69E88]">الرقم التسلسلي المطبوع</p>
@@ -161,11 +118,11 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
               </code>
               <button
                 type="button"
-                onClick={() => handleCopy(card.serialNumber, 'serial')}
+                onClick={() => handleCopySerial(card.serialNumber)}
                 aria-label="نسخ الرقم التسلسلي"
                 className="flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg text-[#A69E88] hover:bg-white/5 hover:text-[#F3D578] cursor-pointer"
               >
-                {copiedField === 'serial' ? (
+                {copiedSerial ? (
                   <Check className="h-4 w-4 text-emerald-300" />
                 ) : (
                   <Copy className="h-4 w-4" />
@@ -217,7 +174,7 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
                 </dd>
               </div>
             </dl>
-          ) : isVehicleCard && !card.isDemoData ? (
+          ) : isVehicleCard ? (
             <AlertBanner
               variant="info"
               title="ملف المركبة غير مضاف بعد"
@@ -295,32 +252,30 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
                 label="تفعيل صفحة الخدمة العامة عند المسح"
                 description="يسمح بعرض صفحة الخدمة لمن يمسح الكارت المطبوع بكاميرا الهاتف."
                 checked={card.settings.publicPageEnabled}
-                onChange={() => onToggleSetting(card.id, 'publicPageEnabled')}
-                disabled={!card.isDemoData}
+                onChange={() => {}}
+                disabled
               />
 
               <ToggleSwitch
                 label="تأكيد المسح قبل عرض وسائل التواصل"
                 description="إضافة خطوة تحقق بسيطة في صفحة الخدمة العامة لحماية الخصوصية."
                 checked={card.settings.requireScannerConfirmation}
-                onChange={() => onToggleSetting(card.id, 'requireScannerConfirmation')}
-                disabled={!card.isDemoData}
+                onChange={() => {}}
+                disabled
               />
 
               <ToggleSwitch
                 label="تنبيهات المسح الفورية"
                 description="إرسال إشعار لحسابك عند مسح هذا الكارت (عند ربط الإشعارات)."
                 checked={card.settings.notifyOnScan}
-                onChange={() => onToggleSetting(card.id, 'notifyOnScan')}
-                disabled={!card.isDemoData}
+                onChange={() => {}}
+                disabled
               />
             </div>
           )}
 
           <p className="pt-2 text-xs text-[#A69E88]">
-            {card.isDemoData
-              ? 'التعديلات هنا محلية للعرض التجريبي فقط.'
-              : 'حفظ تعديلات بيانات الكارت وإعدادات الظهور على الخادم سيتم في المرحلة المخصصة لتعديل بيانات الخدمة.'}
+            حفظ تعديلات بيانات الكارت وإعدادات الظهور على الخادم سيتم في المرحلة المخصصة لتعديل بيانات الخدمة.
           </p>
         </SurfaceCard>
       </div>
@@ -340,7 +295,7 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
       >
         <div className="space-y-4 text-sm leading-relaxed text-[#C8C0AA]">
           <p>
-            تتيح منصة <strong className="text-[#F3D578]">QR Cod</strong>{' '}
+            تتيح منصة <strong className="text-[#F3D578]">QREZA</strong>{' '}
             إهداء الكارت المطبوع لشخص آخر بحيث يقوم المستلم بمسحه وتفعيله على حسابه المستقل،
             دون ربطه ببيانات المشتري الأول.
           </p>

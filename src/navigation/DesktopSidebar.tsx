@@ -8,7 +8,6 @@ import { PRIMARY_NAV_ITEMS, type NavItemConfig } from './navConfig';
 interface DesktopSidebarProps {
   currentRoute: AppRoute;
   userName: string;
-  isDemoMode: boolean;
   onNavigate: (route: AppRoute) => void;
   onSignOut: () => void;
 }
@@ -32,7 +31,6 @@ function SidebarIcon({ iconKey }: { iconKey: NavItemConfig['iconKey'] }) {
 export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
   currentRoute,
   userName,
-  isDemoMode,
   onNavigate,
   onSignOut,
 }) => {
@@ -41,7 +39,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
       <div className="flex h-16 items-center gap-3 border-b border-[#D4AF37]/20 px-5">
         <QrCodMark className="h-8 w-8" />
         <span className="text-lg font-extrabold tracking-tight text-[#F3D578] whitespace-nowrap">
-          QR Cod
+          QREZA
         </span>
       </div>
 
@@ -76,9 +74,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
           <p className="truncate text-sm font-bold text-[#F5F0E1]">
             {userName}
           </p>
-          <p className="text-xs text-[#A69E88]">
-            {isDemoMode ? 'وضع المعاينة المحلية (DEMO)' : 'حساب نشط'}
-          </p>
+          <p className="text-xs text-[#A69E88]">حساب نشط</p>
         </div>
         <button
           type="button"
@@ -86,7 +82,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
           className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3.5 py-2 text-sm font-medium text-[#C8C0AA] transition-colors hover:bg-white/5 hover:text-[#F3D578] cursor-pointer"
         >
           <LogOut className="h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>{isDemoMode ? 'العودة لشاشات الدخول' : 'تسجيل الخروج'}</span>
+          <span>تسجيل الخروج</span>
         </button>
       </div>
     </aside>
