@@ -9,7 +9,7 @@ export function useCards(authMode: AuthMode) {
   const [viewState, setViewState] = useState<AsyncViewState>('ready');
   const [cardsErrorMessage, setCardsErrorMessage] = useState<string | null>(null);
 
-  const loadRealCards = useCallback(async () => {
+  const loadRealCards = useCallback(async (): Promise<boolean> => {
     setViewState('loading');
     setCardsErrorMessage(null);
 
@@ -18,12 +18,13 @@ export function useCards(authMode: AuthMode) {
       const nextCards = result.data ?? [];
       setCards(nextCards);
       setViewState(nextCards.length === 0 ? 'empty' : 'ready');
-      return;
+      return true;
     }
 
     setCards([]);
     setCardsErrorMessage(result.message);
     setViewState('error');
+    return false;
   }, []);
 
   useEffect(() => {
@@ -64,10 +65,11 @@ export function useCards(authMode: AuthMode) {
     [cards]
   );
 
-  const reloadCards = useCallback(() => {
+  const reloadCards = useCallback(async (): Promise<boolean> => {
     if (authMode === 'authenticated') {
-      void loadRealCards();
+      return await loadRealCards();
     }
+    return false;
   }, [authMode, loadRealCards]);
 
   return {

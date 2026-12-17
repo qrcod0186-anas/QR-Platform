@@ -1,9 +1,10 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
-const rawUrl = import.meta.env.VITE_SUPABASE_URL?.trim() ?? '';
+const metaEnv = (import.meta as { env?: Record<string, string | undefined> }).env ?? {};
+const rawUrl = metaEnv.VITE_SUPABASE_URL?.trim() ?? '';
 const rawAnonKey =
-  (import.meta.env.VITE_SUPABASE_ANON_KEY?.trim() ||
-    import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim()) ??
+  (metaEnv.VITE_SUPABASE_ANON_KEY?.trim() ||
+    metaEnv.VITE_SUPABASE_PUBLISHABLE_KEY?.trim()) ??
   '';
 
 function isPlaceholderValue(value: string): boolean {

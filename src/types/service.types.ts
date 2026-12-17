@@ -22,6 +22,9 @@ export type ServiceErrorCode =
   | 'RPC_INVALID_RESPONSE'
   | 'SCHEMA_VERIFICATION_REQUIRED'
   | 'INVALID_INPUT'
+  | 'INVALID_QR_TOKEN'
+  | 'CARD_UNAVAILABLE'
+  | 'UNAUTHENTICATED'
   | 'CAMERA_UNAVAILABLE'
   | 'UNKNOWN';
 
@@ -69,7 +72,7 @@ export interface DatabaseServicePort {
   /** Fetches cards owned by the currently authenticated user via auth.uid() and RLS */
   fetchOwnedCards(): Promise<ServiceResult<QrCard[]>>;
   fetchOwnedCardById(cardId: string): Promise<ServiceResult<QrCard | null>>;
-  activateCardByQrIdentity(qrIdentity: string): Promise<ServiceResult<QrCard>>;
+  activateCardByQrToken(qrToken: string): Promise<ServiceResult<QrCard>>;
   updateCardSettings(
     cardId: string,
     settings: Partial<QrCard['settings']>
@@ -83,8 +86,19 @@ export type CameraAvailability =
   | 'unsupported'
   | 'no_device';
 
+export type ScannerStatus =
+  | 'idle'
+  | 'requesting_permission'
+  | 'scanning'
+  | 'no_code_yet'
+  | 'detected'
+  | 'permission_denied'
+  | 'no_device'
+  | 'unsupported'
+  | 'error';
+
 export interface DevicePlatformPort {
-  readonly runtime: 'web' | 'capacitor_android_pending';
+  readonly runtime: 'web' | 'capacitor_android';
   checkCameraSupport(): Promise<CameraAvailability>;
   canTriggerHaptics(): boolean;
   triggerLightImpact(): void;

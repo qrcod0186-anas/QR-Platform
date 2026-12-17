@@ -240,7 +240,13 @@ export const AppRouter: React.FC = () => {
         />
       )}
 
-      {activeAppRoute === 'add_card' && <AddCardPage />}
+      {activeAppRoute === 'add_card' && (
+        <AddCardPage
+          onCardActivated={reloadCards}
+          onNavigate={handleNavigateApp}
+          onOpenCardDetails={openCardDetails}
+        />
+      )}
 
       {activeAppRoute === 'profile' && (
         <ProfilePage
