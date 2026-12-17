@@ -24,8 +24,9 @@ class CardServiceRegistry {
   }
 
   getByType(typeId: CardTypeId): CardServiceDefinition {
+    const normalizedTypeId = typeId === 'car' ? 'vehicle' : typeId;
     return (
-      this.definitions.get(typeId) ?? {
+      this.definitions.get(normalizedTypeId) ?? {
         typeId,
         titleAr: 'خدمة مخصصة',
         shortDescriptionAr: 'نوع خدمة قابل للتوسع مسجل ضمن منصة QR Cod.',

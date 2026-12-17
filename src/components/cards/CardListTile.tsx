@@ -1,5 +1,13 @@
 import React from 'react';
-import { CheckCircle2, ChevronLeft, Clock, Gift, PauseCircle } from 'lucide-react';
+import {
+  Ban,
+  CheckCircle2,
+  ChevronLeft,
+  Clock,
+  Gift,
+  PauseCircle,
+  ShieldOff,
+} from 'lucide-react';
 import { cardServiceRegistry } from '../../services/cards/cardServiceRegistry';
 import type { CardStatus, QrCard } from '../../types/card.types';
 import { cn } from '../../utils/cn';
@@ -17,11 +25,18 @@ function StatusGlyph({ status }: { status: CardStatus }) {
     case 'active':
       return <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
     case 'unactivated':
+    case 'inactive':
       return <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
     case 'paused':
       return <PauseCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
+    case 'suspended':
+      return <ShieldOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
+    case 'revoked':
+      return <Ban className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
     case 'gifted':
       return <Gift className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
+    default:
+      return <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
   }
 }
 
@@ -31,6 +46,7 @@ export const CardListTile: React.FC<CardListTileProps> = ({
   onSelect,
 }) => {
   const serviceDef = cardServiceRegistry.getByType(card.type);
+  const serviceTitle = card.serviceNameAr ?? serviceDef.titleAr;
   const statusMeta = getCardStatusMeta(card.status);
 
   return (
@@ -58,7 +74,7 @@ export const CardListTile: React.FC<CardListTileProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
-            <span>{serviceDef.titleAr}</span>
+            <span>{serviceTitle}</span>
             <span aria-hidden="true">·</span>
             <span className={cn('inline-flex items-center gap-1 font-medium', statusMeta.textClass)}>
               <StatusGlyph status={card.status} />

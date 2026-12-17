@@ -49,12 +49,19 @@ export const MyCardsPage: React.FC<MyCardsPageProps> = ({
   const filteredCards = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     return cards.filter((card) => {
-      if (statusFilter !== 'all' && card.status !== statusFilter) return false;
-      if (typeFilter !== 'all' && card.type !== typeFilter) return false;
+      if (statusFilter !== 'all') {
+        if (statusFilter === 'paused') {
+          if (card.status !== 'paused' && card.status !== 'suspended') return false;
+        } else if (card.status !== statusFilter) {
+          return false;
+        }
+      }
+      const normalizedType = card.type === 'car' ? 'vehicle' : card.type;
+      if (typeFilter !== 'all' && normalizedType !== typeFilter) return false;
       if (query) {
         const matchesTitle = card.title.toLowerCase().includes(query);
         const matchesSerial = card.serialNumber.toLowerCase().includes(query);
-        const matchesQr = card.qrIdentity.toLowerCase().includes(query);
+        const matchesQr = (card.qrIdentity ?? '').toLowerCase().includes(query);
         if (!matchesTitle && !matchesSerial && !matchesQr) return false;
       }
       return true;
@@ -189,10 +196,14 @@ export const MyCardsPage: React.FC<MyCardsPageProps> = ({
         />
       ) : viewState === 'empty' || filteredCards.length === 0 ? (
         <EmptyState
-          title={cards.length === 0 || viewState === 'empty' ? 'لا توجد كروت مسجلة بعد' : 'لا توجد نتائج مطابقة'}
+          title={
+            cards.length === 0 || viewState === 'empty'
+              ? 'لا توجد كروت مفعّلة في حسابك حاليًا'
+              : 'لا توجد نتائج مطابقة'
+          }
           description={
             cards.length === 0 || viewState === 'empty'
-              ? 'ابدأ بمسح كارت QR جديد لإضافته إلى حسابك وإدارة بياناته.'
+              ? 'عند تفعيل كارت QR جديد على حسابك سيظهر في هذه القائمة.'
               : 'جرّب تغيير معايير البحث أو إزالة التصفية لعرض جميع الكروت.'
           }
           actionLabel={cards.length === 0 || viewState === 'empty' ? 'إضافة كارت جديد' : 'إعادة ضبط التصفية'}

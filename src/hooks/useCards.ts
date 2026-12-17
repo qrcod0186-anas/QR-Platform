@@ -49,10 +49,15 @@ export function useCards(authMode: AuthMode) {
     return cards.reduce<CardSummaryMetrics>(
       (acc, card) => {
         acc.total += 1;
-        if (card.status === 'active') acc.active += 1;
-        if (card.status === 'unactivated') acc.unactivated += 1;
-        if (card.status === 'paused') acc.paused += 1;
-        if (card.status === 'gifted') acc.gifted += 1;
+        if (card.status === 'active') {
+          acc.active += 1;
+        } else if (card.status === 'unactivated' || card.status === 'inactive') {
+          acc.unactivated += 1;
+        } else if (card.status === 'gifted') {
+          acc.gifted += 1;
+        } else {
+          acc.paused += 1;
+        }
         return acc;
       },
       { total: 0, active: 0, unactivated: 0, paused: 0, gifted: 0 }

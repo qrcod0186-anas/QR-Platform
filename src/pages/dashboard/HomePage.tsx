@@ -140,8 +140,8 @@ export const HomePage: React.FC<HomePageProps> = ({
             />
           ) : recentCards.length === 0 ? (
             <EmptyState
-              title="لا توجد كروت مسجلة بعد"
-              description="حسابك لا يحتوي على كروت مفعلة حاليًا. يمكنك إضافة كارت عند تفعيل ربط الكروت."
+              title="لا توجد كروت مفعّلة في حسابك حاليًا"
+              description="عند تفعيل كارت QR جديد على حسابك سيظهر هنا مباشرة."
               actionLabel="الانتقال إلى إضافة كارت"
               onAction={() => onNavigate('add_card')}
             />
