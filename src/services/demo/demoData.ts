@@ -11,6 +11,7 @@ export const DEMO_USER_PROFILE: UserProfile = {
   email: 'tariq.mansour@example.com',
   phone: '+966 50 482 1930',
   city: 'الرياض',
+  accountStatus: 'active',
   createdAt: '2026-10-12T09:00:00Z',
   isDemoData: true,
 };

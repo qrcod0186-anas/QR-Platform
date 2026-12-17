@@ -1,11 +1,49 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { databaseService } from '../services/database/databaseService';
 import { DEMO_CARDS } from '../services/demo/demoData';
 import type { CardPrivacySettings, CardSummaryMetrics, QrCard } from '../types/card.types';
 import type { AsyncViewState } from '../types/ui.types';
+import type { AuthMode } from '../types/user.types';
 
-export function useCards() {
-  const [cards, setCards] = useState<QrCard[]>(DEMO_CARDS);
+export function useCards(authMode: AuthMode) {
+  const [cards, setCards] = useState<QrCard[]>([]);
   const [viewState, setViewState] = useState<AsyncViewState>('ready');
+  const [cardsErrorMessage, setCardsErrorMessage] = useState<string | null>(null);
+
+  const loadRealCards = useCallback(async () => {
+    setViewState('loading');
+    setCardsErrorMessage(null);
+
+    const result = await databaseService.fetchOwnedCards();
+    if (result.ok) {
+      const nextCards = result.data ?? [];
+      setCards(nextCards);
+      setViewState(nextCards.length === 0 ? 'empty' : 'ready');
+      return;
+    }
+
+    setCards([]);
+    setCardsErrorMessage(result.message);
+    setViewState('error');
+  }, []);
+
+  useEffect(() => {
+    if (authMode === 'demo_preview') {
+      setCards(DEMO_CARDS);
+      setCardsErrorMessage(null);
+      setViewState('ready');
+      return;
+    }
+
+    if (authMode === 'authenticated') {
+      void loadRealCards();
+      return;
+    }
+
+    setCards([]);
+    setCardsErrorMessage(null);
+    setViewState('ready');
+  }, [authMode, loadRealCards]);
 
   const summary: CardSummaryMetrics = useMemo(() => {
     return cards.reduce<CardSummaryMetrics>(
@@ -31,6 +69,9 @@ export function useCards() {
 
   const toggleCardSettingLocal = useCallback(
     (cardId: string, key: keyof CardPrivacySettings) => {
+      if (authMode !== 'demo_preview') {
+        return;
+      }
       setCards((prev) =>
         prev.map((card) => {
           if (card.id !== cardId) return card;
@@ -44,39 +85,53 @@ export function useCards() {
         })
       );
     },
-    []
+    [authMode]
   );
 
-  const toggleCardPauseLocal = useCallback((cardId: string) => {
-    setCards((prev) =>
-      prev.map((card) => {
-        if (card.id !== cardId) return card;
-        if (card.status === 'active') {
-          return { ...card, status: 'paused' };
-        }
-        if (card.status === 'paused') {
-          return { ...card, status: 'active' };
-        }
-        return card;
-      })
-    );
-  }, []);
+  const toggleCardPauseLocal = useCallback(
+    (cardId: string) => {
+      if (authMode !== 'demo_preview') {
+        return;
+      }
+      setCards((prev) =>
+        prev.map((card) => {
+          if (card.id !== cardId) return card;
+          if (card.status === 'active') {
+            return { ...card, status: 'paused' };
+          }
+          if (card.status === 'paused') {
+            return { ...card, status: 'active' };
+          }
+          return card;
+        })
+      );
+    },
+    [authMode]
+  );
 
-  const simulateReload = useCallback(() => {
-    setViewState('loading');
-    window.setTimeout(() => {
-      setViewState('ready');
-    }, 600);
-  }, []);
+  const reloadCards = useCallback(() => {
+    if (authMode === 'demo_preview') {
+      setViewState('loading');
+      window.setTimeout(() => {
+        setViewState('ready');
+      }, 600);
+      return;
+    }
+
+    if (authMode === 'authenticated') {
+      void loadRealCards();
+    }
+  }, [authMode, loadRealCards]);
 
   return {
     cards,
     summary,
     viewState,
+    cardsErrorMessage,
     setViewState,
     getCardById,
     toggleCardSettingLocal,
     toggleCardPauseLocal,
-    simulateReload,
+    reloadCards,
   };
 }

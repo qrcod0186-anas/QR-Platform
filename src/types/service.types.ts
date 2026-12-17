@@ -6,10 +6,25 @@ import type {
   UserProfile,
 } from './user.types';
 
+export type ServiceErrorCode =
+  | 'BACKEND_NOT_CONNECTED'
+  | 'ENV_NOT_CONFIGURED'
+  | 'INVALID_CREDENTIALS'
+  | 'EMAIL_ALREADY_EXISTS'
+  | 'EMAIL_NOT_CONFIRMED'
+  | 'PROFILE_NOT_FOUND'
+  | 'ACCOUNT_INACTIVE'
+  | 'NETWORK_ERROR'
+  | 'SCHEMA_VERIFICATION_REQUIRED'
+  | 'INVALID_INPUT'
+  | 'CAMERA_UNAVAILABLE'
+  | 'UNKNOWN';
+
 export interface ServiceResult<T> {
   ok: boolean;
   data?: T;
-  errorCode?: 'BACKEND_NOT_CONNECTED' | 'INVALID_INPUT' | 'CAMERA_UNAVAILABLE' | 'UNKNOWN';
+  errorCode?: ServiceErrorCode;
+  requiresEmailConfirmation?: boolean;
   message: string;
 }
 
@@ -26,8 +41,18 @@ export interface CardServiceDefinition {
   isAvailableInPhase0: boolean;
 }
 
+export interface AuthSessionSnapshot {
+  status: 'authenticated' | 'unauthenticated' | 'inactive_account' | 'connection_error';
+  user: UserProfile | null;
+  errorCode?: ServiceErrorCode;
+  message?: string;
+}
+
 export interface AuthServicePort {
-  readonly isConnected: boolean;
+  readonly isConfigured: boolean;
+  readonly configErrorMessage: string | null;
+  getCurrentSessionState(): Promise<AuthSessionSnapshot>;
+  subscribeToAuthChanges(callback: (snapshot: AuthSessionSnapshot) => void): () => void;
   signIn(payload: LoginPayload): Promise<ServiceResult<UserProfile>>;
   signUp(payload: RegisterPayload): Promise<ServiceResult<UserProfile>>;
   requestPasswordReset(payload: ForgotPasswordPayload): Promise<ServiceResult<void>>;
@@ -35,9 +60,10 @@ export interface AuthServicePort {
 }
 
 export interface DatabaseServicePort {
-  readonly isConnected: boolean;
-  fetchUserCards(userId: string): Promise<ServiceResult<QrCard[]>>;
-  fetchCardById(cardId: string): Promise<ServiceResult<QrCard | null>>;
+  readonly isConfigured: boolean;
+  /** Fetches cards owned by the currently authenticated user via auth.uid() and RLS */
+  fetchOwnedCards(): Promise<ServiceResult<QrCard[]>>;
+  fetchOwnedCardById(cardId: string): Promise<ServiceResult<QrCard | null>>;
   activateCardByQrIdentity(qrIdentity: string): Promise<ServiceResult<QrCard>>;
   updateCardSettings(
     cardId: string,

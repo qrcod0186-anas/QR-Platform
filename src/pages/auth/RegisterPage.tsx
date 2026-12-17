@@ -1,29 +1,32 @@
 import React, { useState } from 'react';
-import { Eye, UserPlus } from 'lucide-react';
+import { UserPlus } from 'lucide-react';
 import { AlertBanner } from '../../components/ui/AlertBanner';
 import { Button } from '../../components/ui/Button';
 import { SurfaceCard } from '../../components/ui/SurfaceCard';
 import { TextInput } from '../../components/ui/TextInput';
+import type { AuthFeedback } from '../../hooks/useAuth';
 import { AuthLayout } from '../../layouts/AuthLayout';
 import type { AuthRoute } from '../../types/navigation.types';
 import type { RegisterPayload } from '../../types/user.types';
-import { isValidEmail } from '../../utils/validators';
+import { isValidEmail, normalizePhoneToE164 } from '../../utils/validators';
 
 interface RegisterPageProps {
   isSubmitting: boolean;
-  authFeedback: { type: 'info' | 'warning' | 'error'; message: string } | null;
+  isSupabaseConfigured: boolean;
+  configErrorMessage: string | null;
+  authFeedback: AuthFeedback | null;
   onSubmitRegister: (payload: RegisterPayload) => Promise<unknown>;
   onNavigateAuth: (route: AuthRoute) => void;
-  onEnterDemoPreview: () => void;
   onClearFeedback: () => void;
 }
 
 export const RegisterPage: React.FC<RegisterPageProps> = ({
   isSubmitting,
+  isSupabaseConfigured,
+  configErrorMessage,
   authFeedback,
   onSubmitRegister,
   onNavigateAuth,
-  onEnterDemoPreview,
   onClearFeedback,
 }) => {
   const [fullName, setFullName] = useState('');
@@ -42,22 +45,23 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
     if (!isValidEmail(email)) {
       nextErrors.email = 'يرجى إدخال بريد إلكتروني صحيح.';
     }
-    if (phone.trim().length < 8) {
-      nextErrors.phone = 'يرجى إدخال رقم هاتف صحيح.';
+    const normalizedPhone = normalizePhoneToE164(phone);
+    if (!normalizedPhone) {
+      nextErrors.phone = 'يرجى إدخال رقم الجوال بصيغة دولية مثل +966500000000.';
     }
     if (password.trim().length < 8) {
       nextErrors.password = 'كلمة المرور يجب أن تكون 8 أحرف على الأقل.';
     }
 
     setErrors(nextErrors);
-    if (Object.keys(nextErrors).length > 0) {
+    if (Object.keys(nextErrors).length > 0 || !normalizedPhone) {
       return;
     }
 
     await onSubmitRegister({
       fullName: fullName.trim(),
       email: email.trim(),
-      phone: phone.trim(),
+      phone: normalizedPhone,
       password,
     });
   };
@@ -74,21 +78,18 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
     >
       <div className="mx-auto w-full max-w-md space-y-4">
         <SurfaceCard padding="lg" className="space-y-5">
+          {!isSupabaseConfigured && configErrorMessage && (
+            <AlertBanner
+              variant="warning"
+              title="إعدادات الاتصال غير مكتملة"
+              message={configErrorMessage}
+            />
+          )}
+
           {authFeedback && (
             <AlertBanner
-              variant="info"
-              title="الربط الخلفي غير متصل"
+              variant={authFeedback.type}
               message={authFeedback.message}
-              action={
-                <Button
-                  size="md"
-                  variant="outline"
-                  onClick={onEnterDemoPreview}
-                  leadingIcon={<Eye className="h-4 w-4" aria-hidden="true" />}
-                >
-                  معاينة واجهات التطبيق
-                </Button>
-              }
             />
           )}
 
@@ -117,11 +118,12 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
 
             <TextInput
               id="reg-phone"
-              label="رقم الجوال"
+              label="رقم الجوال (بالصيغة الدولية)"
               type="tel"
               dir="ltr"
               autoComplete="tel"
               placeholder="+966 50 000 0000"
+              hint="يُحفظ بصيغة دولية قياسية مثل +966500000000"
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
               error={errors.phone}

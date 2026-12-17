@@ -9,20 +9,22 @@ import type { AppRoute } from '../types/navigation.types';
 interface AppShellLayoutProps {
   currentRoute: AppRoute;
   userName: string;
+  isDemoMode: boolean;
   showBackButton?: boolean;
   onBack?: () => void;
   onNavigate: (route: AppRoute) => void;
-  onExitDemo: () => void;
+  onSignOut: () => void;
   children: React.ReactNode;
 }
 
 export const AppShellLayout: React.FC<AppShellLayoutProps> = ({
   currentRoute,
   userName,
+  isDemoMode,
   showBackButton = false,
   onBack,
   onNavigate,
-  onExitDemo,
+  onSignOut,
   children,
 }) => {
   const pageTitle = ROUTE_TITLES_AR[currentRoute];
@@ -32,8 +34,9 @@ export const AppShellLayout: React.FC<AppShellLayoutProps> = ({
       <DesktopSidebar
         currentRoute={currentRoute}
         userName={userName}
+        isDemoMode={isDemoMode}
         onNavigate={onNavigate}
-        onExitDemo={onExitDemo}
+        onSignOut={onSignOut}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -61,9 +64,11 @@ export const AppShellLayout: React.FC<AppShellLayoutProps> = ({
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
-              <span className="hidden text-xs font-medium text-slate-500 sm:inline dark:text-slate-400">
-                بيانات تجريبية محلية
-              </span>
+              {isDemoMode && (
+                <span className="hidden text-xs font-medium text-amber-700 sm:inline dark:text-amber-400">
+                  معاينة تجريبية محلية
+                </span>
+              )}
               <button
                 type="button"
                 onClick={() => onNavigate('settings')}

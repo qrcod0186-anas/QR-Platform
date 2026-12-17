@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { Eye, LogIn } from 'lucide-react';
+import { LogIn } from 'lucide-react';
 import { AlertBanner } from '../../components/ui/AlertBanner';
 import { Button } from '../../components/ui/Button';
 import { SurfaceCard } from '../../components/ui/SurfaceCard';
 import { TextInput } from '../../components/ui/TextInput';
+import type { AuthFeedback } from '../../hooks/useAuth';
 import { AuthLayout } from '../../layouts/AuthLayout';
 import type { AuthRoute } from '../../types/navigation.types';
 import type { LoginPayload } from '../../types/user.types';
@@ -11,19 +12,21 @@ import { isValidEmail } from '../../utils/validators';
 
 interface LoginPageProps {
   isSubmitting: boolean;
-  authFeedback: { type: 'info' | 'warning' | 'error'; message: string } | null;
+  isSupabaseConfigured: boolean;
+  configErrorMessage: string | null;
+  authFeedback: AuthFeedback | null;
   onSubmitLogin: (payload: LoginPayload) => Promise<unknown>;
   onNavigateAuth: (route: AuthRoute) => void;
-  onEnterDemoPreview: () => void;
   onClearFeedback: () => void;
 }
 
 export const LoginPage: React.FC<LoginPageProps> = ({
   isSubmitting,
+  isSupabaseConfigured,
+  configErrorMessage,
   authFeedback,
   onSubmitLogin,
   onNavigateAuth,
-  onEnterDemoPreview,
   onClearFeedback,
 }) => {
   const [email, setEmail] = useState('');
@@ -61,21 +64,18 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     >
       <div className="mx-auto w-full max-w-md space-y-4">
         <SurfaceCard padding="lg" className="space-y-5">
+          {!isSupabaseConfigured && configErrorMessage && (
+            <AlertBanner
+              variant="warning"
+              title="إعدادات الاتصال غير مكتملة"
+              message={configErrorMessage}
+            />
+          )}
+
           {authFeedback && (
             <AlertBanner
-              variant="info"
-              title="الربط الخلفي غير متصل"
+              variant={authFeedback.type}
               message={authFeedback.message}
-              action={
-                <Button
-                  size="md"
-                  variant="outline"
-                  onClick={onEnterDemoPreview}
-                  leadingIcon={<Eye className="h-4 w-4" aria-hidden="true" />}
-                >
-                  فتح المعاينة المحلية للواجهات
-                </Button>
-              }
             />
           )}
 

@@ -1,13 +1,22 @@
-export type AuthMode = 'unauthenticated' | 'demo_preview';
+export type AuthMode =
+  | 'loading'
+  | 'unauthenticated'
+  | 'authenticated'
+  | 'inactive_account'
+  | 'connection_error'
+  | 'demo_preview';
+
+export type AccountStatus = 'active' | 'inactive' | 'suspended' | string;
 
 export interface UserProfile {
   id: string;
   fullName: string;
   email: string;
   phone: string;
-  city: string;
+  city?: string;
+  accountStatus: AccountStatus;
   createdAt: string;
-  isDemoData: true;
+  isDemoData: boolean;
 }
 
 export interface LoginPayload {

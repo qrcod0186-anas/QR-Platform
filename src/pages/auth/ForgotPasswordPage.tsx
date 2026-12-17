@@ -4,6 +4,7 @@ import { AlertBanner } from '../../components/ui/AlertBanner';
 import { Button } from '../../components/ui/Button';
 import { SurfaceCard } from '../../components/ui/SurfaceCard';
 import { TextInput } from '../../components/ui/TextInput';
+import type { AuthFeedback } from '../../hooks/useAuth';
 import { AuthLayout } from '../../layouts/AuthLayout';
 import type { AuthRoute } from '../../types/navigation.types';
 import type { ForgotPasswordPayload } from '../../types/user.types';
@@ -11,7 +12,9 @@ import { isValidEmail } from '../../utils/validators';
 
 interface ForgotPasswordPageProps {
   isSubmitting: boolean;
-  authFeedback: { type: 'info' | 'warning' | 'error'; message: string } | null;
+  isSupabaseConfigured: boolean;
+  configErrorMessage: string | null;
+  authFeedback: AuthFeedback | null;
   onSubmitRecovery: (payload: ForgotPasswordPayload) => Promise<unknown>;
   onNavigateAuth: (route: AuthRoute) => void;
   onClearFeedback: () => void;
@@ -19,6 +22,8 @@ interface ForgotPasswordPageProps {
 
 export const ForgotPasswordPage: React.FC<ForgotPasswordPageProps> = ({
   isSubmitting,
+  isSupabaseConfigured,
+  configErrorMessage,
   authFeedback,
   onSubmitRecovery,
   onNavigateAuth,
@@ -49,10 +54,17 @@ export const ForgotPasswordPage: React.FC<ForgotPasswordPageProps> = ({
     >
       <div className="mx-auto w-full max-w-md space-y-4">
         <SurfaceCard padding="lg" className="space-y-5">
+          {!isSupabaseConfigured && configErrorMessage && (
+            <AlertBanner
+              variant="warning"
+              title="إعدادات الاتصال غير مكتملة"
+              message={configErrorMessage}
+            />
+          )}
+
           {authFeedback && (
             <AlertBanner
-              variant="info"
-              title="الربط الخلفي غير متصل"
+              variant={authFeedback.type}
               message={authFeedback.message}
             />
           )}

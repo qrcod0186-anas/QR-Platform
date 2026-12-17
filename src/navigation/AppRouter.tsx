@@ -1,5 +1,11 @@
 import React from 'react';
+import { LogOut, RefreshCw } from 'lucide-react';
+import { AlertBanner } from '../components/ui/AlertBanner';
+import { Button } from '../components/ui/Button';
+import { ErrorState, LoadingState } from '../components/ui/StateViews';
+import { SurfaceCard } from '../components/ui/SurfaceCard';
 import { AppShellLayout } from '../layouts/AppShellLayout';
+import { AuthLayout } from '../layouts/AuthLayout';
 import { ForgotPasswordPage } from '../pages/auth/ForgotPasswordPage';
 import { LoginPage } from '../pages/auth/LoginPage';
 import { RegisterPage } from '../pages/auth/RegisterPage';
@@ -20,26 +26,32 @@ export const AppRouter: React.FC = () => {
   const { settings, updateSetting, resetSettings } = useAppSettings();
   const {
     authMode,
+    isSupabaseConfigured,
+    configErrorMessage,
     user,
+    sessionErrorMessage,
     isSubmitting,
     authFeedback,
     clearFeedback,
+    restoreSession,
     attemptSignIn,
     attemptSignUp,
     attemptPasswordReset,
     enterDemoPreview,
-    exitDemoPreview,
+    signOutOrExitDemo,
   } = useAuth();
+
   const {
     cards,
     summary,
     viewState,
+    cardsErrorMessage,
     setViewState,
     getCardById,
     toggleCardSettingLocal,
     toggleCardPauseLocal,
-    simulateReload,
-  } = useCards();
+    reloadCards,
+  } = useCards(authMode);
 
   const { currentRoute, selectedCardId, navigate, openCardDetails, goBack } =
     useNavigation('welcome');
@@ -49,8 +61,8 @@ export const AppRouter: React.FC = () => {
     navigate('home');
   };
 
-  const handleExitDemo = async () => {
-    await exitDemoPreview();
+  const handleSignOutOrExitDemo = async () => {
+    await signOutOrExitDemo();
     navigate('welcome');
   };
 
@@ -62,16 +74,90 @@ export const AppRouter: React.FC = () => {
     navigate(route);
   };
 
+  // Never render internal application screens until session state is resolved
+  if (authMode === 'loading') {
+    return (
+      <AuthLayout>
+        <div className="mx-auto w-full max-w-md">
+          <LoadingState message="جارٍ التحقق من حالة الجلسة..." />
+        </div>
+      </AuthLayout>
+    );
+  }
+
+  // Non-bypassable gate for inactive/suspended accounts or missing profile rows
+  if (authMode === 'inactive_account') {
+    return (
+      <AuthLayout title="حالة الحساب غير نشطة">
+        <div className="mx-auto w-full max-w-md">
+          <SurfaceCard padding="lg" className="space-y-5">
+            <AlertBanner
+              variant="error"
+              title="تعذر تفعيل الدخول"
+              message={
+                sessionErrorMessage ??
+                'حسابك غير نشط حاليًا أو لم يكتمل ملف الحساب في قاعدة البيانات.'
+              }
+            />
+            <div className="flex flex-col gap-2.5 sm:flex-row">
+              <Button
+                fullWidth
+                variant="outline"
+                onClick={() => void restoreSession()}
+                leadingIcon={<RefreshCw className="h-4 w-4" aria-hidden="true" />}
+              >
+                إعادة التحقق
+              </Button>
+              <Button
+                fullWidth
+                variant="secondary"
+                onClick={() => void handleSignOutOrExitDemo()}
+                leadingIcon={<LogOut className="h-4 w-4" aria-hidden="true" />}
+              >
+                تسجيل الخروج
+              </Button>
+            </div>
+          </SurfaceCard>
+        </div>
+      </AuthLayout>
+    );
+  }
+
+  // Connection error gate when session verification cannot reach Supabase
+  if (authMode === 'connection_error') {
+    return (
+      <AuthLayout title="تعذر الاتصال بالخادم">
+        <div className="mx-auto w-full max-w-md space-y-4">
+          <ErrorState
+            title="فشل التحقق من الجلسة"
+            description={
+              sessionErrorMessage ??
+              'تعذر الاتصال بخادم المصادقة. تحقق من اتصال الإنترنت وأعد المحاولة.'
+            }
+            actionLabel="إعادة المحاولة"
+            onAction={() => void restoreSession()}
+          />
+          <div className="text-center">
+            <Button variant="ghost" onClick={handleEnterDemo}>
+              فتح وضع المعاينة المحلية (DEMO)
+            </Button>
+          </div>
+        </div>
+      </AuthLayout>
+    );
+  }
+
   if (authMode === 'unauthenticated' || !user) {
     switch (currentRoute) {
       case 'login':
         return (
           <LoginPage
             isSubmitting={isSubmitting}
+            isSupabaseConfigured={isSupabaseConfigured}
+            configErrorMessage={configErrorMessage}
             authFeedback={authFeedback}
             onSubmitLogin={attemptSignIn}
             onNavigateAuth={handleNavigateAuth}
-            onEnterDemoPreview={handleEnterDemo}
             onClearFeedback={clearFeedback}
           />
         );
@@ -79,10 +165,11 @@ export const AppRouter: React.FC = () => {
         return (
           <RegisterPage
             isSubmitting={isSubmitting}
+            isSupabaseConfigured={isSupabaseConfigured}
+            configErrorMessage={configErrorMessage}
             authFeedback={authFeedback}
             onSubmitRegister={attemptSignUp}
             onNavigateAuth={handleNavigateAuth}
-            onEnterDemoPreview={handleEnterDemo}
             onClearFeedback={clearFeedback}
           />
         );
@@ -90,6 +177,8 @@ export const AppRouter: React.FC = () => {
         return (
           <ForgotPasswordPage
             isSubmitting={isSubmitting}
+            isSupabaseConfigured={isSupabaseConfigured}
+            configErrorMessage={configErrorMessage}
             authFeedback={authFeedback}
             onSubmitRecovery={attemptPasswordReset}
             onNavigateAuth={handleNavigateAuth}
@@ -100,12 +189,16 @@ export const AppRouter: React.FC = () => {
       default:
         return (
           <WelcomePage
+            isSupabaseConfigured={isSupabaseConfigured}
+            configErrorMessage={configErrorMessage}
             onNavigateAuth={handleNavigateAuth}
             onEnterDemoPreview={handleEnterDemo}
           />
         );
     }
   }
+
+  const isDemoMode = authMode === 'demo_preview';
 
   const activeAppRoute: AppRoute =
     currentRoute === 'welcome' ||
@@ -121,29 +214,36 @@ export const AppRouter: React.FC = () => {
     <AppShellLayout
       currentRoute={activeAppRoute}
       userName={user.fullName}
+      isDemoMode={isDemoMode}
       showBackButton={activeAppRoute === 'card_details'}
       onBack={goBack}
       onNavigate={handleNavigateApp}
-      onExitDemo={handleExitDemo}
+      onSignOut={() => void handleSignOutOrExitDemo()}
     >
       {activeAppRoute === 'home' && (
         <HomePage
           userName={user.fullName}
+          isDemoMode={isDemoMode}
           summary={summary}
           cards={cards}
+          viewState={viewState}
+          cardsErrorMessage={cardsErrorMessage}
           hideSensitiveSerial={settings.hideSensitivePreviewInList}
           onNavigate={handleNavigateApp}
           onSelectCard={openCardDetails}
+          onReloadCards={reloadCards}
         />
       )}
 
       {activeAppRoute === 'my_cards' && (
         <MyCardsPage
+          isDemoMode={isDemoMode}
           cards={cards}
           viewState={viewState}
+          cardsErrorMessage={cardsErrorMessage}
           hideSensitiveSerial={settings.hideSensitivePreviewInList}
           onChangeViewState={setViewState}
-          onSimulateReload={simulateReload}
+          onReload={reloadCards}
           onSelectCard={openCardDetails}
           onNavigate={handleNavigateApp}
         />
@@ -163,9 +263,10 @@ export const AppRouter: React.FC = () => {
       {activeAppRoute === 'profile' && (
         <ProfilePage
           user={user}
+          isDemoMode={isDemoMode}
           summary={summary}
           onNavigate={handleNavigateApp}
-          onExitDemo={handleExitDemo}
+          onSignOut={() => void handleSignOutOrExitDemo()}
         />
       )}
 

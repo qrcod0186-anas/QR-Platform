@@ -29,7 +29,7 @@ export interface QrCard {
   /** Indicates whether service-specific data will be configured in a future service schema phase */
   serviceSchemaStatus: 'pending_schema';
   settings: CardPrivacySettings;
-  isDemoData: true;
+  isDemoData: boolean;
 }
 
 export interface CardSummaryMetrics {

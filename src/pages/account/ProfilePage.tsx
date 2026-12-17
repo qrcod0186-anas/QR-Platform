@@ -10,24 +10,28 @@ import { formatArabicDate } from '../../utils/formatters';
 
 interface ProfilePageProps {
   user: UserProfile;
+  isDemoMode: boolean;
   summary: CardSummaryMetrics;
   onNavigate: (route: AppRoute) => void;
-  onExitDemo: () => void;
+  onSignOut: () => void;
 }
 
 export const ProfilePage: React.FC<ProfilePageProps> = ({
   user,
+  isDemoMode,
   summary,
   onNavigate,
-  onExitDemo,
+  onSignOut,
 }) => {
   return (
     <div className="space-y-6">
-      <AlertBanner
-        variant="info"
-        title="ملف شخصي تجريبي محلي"
-        message="البيانات المعروضة هنا هي بيانات محلية للمعاينة فقط، وسيتم ربطها ببيانات الحساب الحقيقية عند تفعيل المصادقة."
-      />
+      {isDemoMode && (
+        <AlertBanner
+          variant="info"
+          title="ملف شخصي تجريبي محلي"
+          message="البيانات المعروضة هنا هي بيانات محلية للمعاينة فقط، وليست بيانات حساب حقيقي."
+        />
+      )}
 
       <div className="grid gap-6 lg:grid-cols-12">
         <SurfaceCard padding="lg" className="space-y-5 lg:col-span-7">
@@ -40,7 +44,12 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 {user.fullName}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                عضو منذ {formatArabicDate(user.createdAt)} · حساب تجريبي
+                عضو منذ {formatArabicDate(user.createdAt)} ·{' '}
+                {isDemoMode
+                  ? 'حساب تجريبي'
+                  : user.accountStatus === 'active'
+                    ? 'حساب نشط'
+                    : user.accountStatus}
               </p>
             </div>
           </div>
@@ -62,17 +71,19 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 <span>رقم الجوال</span>
               </dt>
               <dd className="font-mono font-medium text-slate-900 tabular-nums dark:text-slate-100" dir="ltr">
-                {user.phone}
+                {user.phone || 'غير محدد'}
               </dd>
             </div>
 
-            <div className="flex items-center justify-between gap-4 py-3.5">
-              <dt className="flex items-center gap-2 text-slate-500 dark:text-slate-400">
-                <MapPin className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>المدينة</span>
-              </dt>
-              <dd className="font-medium text-slate-900 dark:text-slate-100">{user.city}</dd>
-            </div>
+            {user.city && (
+              <div className="flex items-center justify-between gap-4 py-3.5">
+                <dt className="flex items-center gap-2 text-slate-500 dark:text-slate-400">
+                  <MapPin className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>المدينة</span>
+                </dt>
+                <dd className="font-medium text-slate-900 dark:text-slate-100">{user.city}</dd>
+              </div>
+            )}
           </dl>
         </SurfaceCard>
 
@@ -108,10 +119,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               <Button
                 variant="ghost"
                 fullWidth
-                onClick={onExitDemo}
+                onClick={onSignOut}
                 leadingIcon={<LogOut className="h-4 w-4" aria-hidden="true" />}
               >
-                العودة إلى شاشات الدخول
+                {isDemoMode ? 'العودة إلى شاشات الدخول' : 'تسجيل الخروج'}
               </Button>
             </div>
           </SurfaceCard>

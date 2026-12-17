@@ -143,7 +143,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
       <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
         <Bell className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        <span>QR Cod · المرحلة صفر — واجهة المستخدم الأساسية</span>
+        <span>QR Cod — إعدادات التطبيق والخصوصية</span>
       </div>
     </div>
   );

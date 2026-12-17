@@ -159,7 +159,7 @@ export const AddCardPage: React.FC = () => {
           {manualFeedback && (
             <AlertBanner
               variant="info"
-              title="المرحلة صفر"
+              title="حالة التفعيل"
               message={manualFeedback}
             />
           )}

@@ -226,7 +226,7 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
           </div>
 
           <p className="pt-2 text-xs text-slate-500 dark:text-slate-400">
-            التعديلات هنا محلية مؤقتة في المرحلة صفر ولا تُحفظ في قاعدة بيانات بعد.
+            حفظ تعديلات إعدادات الكارت على الخادم غير مفعّل في هذه المرحلة.
           </p>
         </SurfaceCard>
       </div>
@@ -252,8 +252,8 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
           </p>
           <AlertBanner
             variant="warning"
-            title="غير متصل في المرحلة صفر"
-            message="عملية نقل الملكية وإصدار رمز الإهداء الآمن ستتصل بخادم المنصة في مرحلة التكامل الخلفي."
+            title="خارج نطاق هذه المرحلة"
+            message="عملية نقل الملكية وإصدار رمز الإهداء الآمن ستُفعّل في مرحلة ربط عمليات الكروت."
           />
         </div>
       </ModalSheet>

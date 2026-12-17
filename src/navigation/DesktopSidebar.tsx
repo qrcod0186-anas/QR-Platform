@@ -8,8 +8,9 @@ import { PRIMARY_NAV_ITEMS, type NavItemConfig } from './navConfig';
 interface DesktopSidebarProps {
   currentRoute: AppRoute;
   userName: string;
+  isDemoMode: boolean;
   onNavigate: (route: AppRoute) => void;
-  onExitDemo: () => void;
+  onSignOut: () => void;
 }
 
 function SidebarIcon({ iconKey }: { iconKey: NavItemConfig['iconKey'] }) {
@@ -31,8 +32,9 @@ function SidebarIcon({ iconKey }: { iconKey: NavItemConfig['iconKey'] }) {
 export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
   currentRoute,
   userName,
+  isDemoMode,
   onNavigate,
-  onExitDemo,
+  onSignOut,
 }) => {
   return (
     <aside className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col lg:border-l lg:border-slate-200 lg:bg-white dark:lg:border-slate-800 dark:lg:bg-slate-900">
@@ -75,16 +77,16 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
             {userName}
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            وضع المعاينة المحلية · المرحلة صفر
+            {isDemoMode ? 'وضع المعاينة المحلية (DEMO)' : 'حساب نشط'}
           </p>
         </div>
         <button
           type="button"
-          onClick={onExitDemo}
+          onClick={onSignOut}
           className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3.5 py-2 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 cursor-pointer"
         >
           <LogOut className="h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>العودة لشاشات الدخول</span>
+          <span>{isDemoMode ? 'العودة لشاشات الدخول' : 'تسجيل الخروج'}</span>
         </button>
       </div>
     </aside>

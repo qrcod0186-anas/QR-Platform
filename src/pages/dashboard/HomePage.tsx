@@ -4,28 +4,38 @@ import { CardListTile } from '../../components/cards/CardListTile';
 import { CardTypeIcon } from '../../components/cards/CardTypeIcon';
 import { AlertBanner } from '../../components/ui/AlertBanner';
 import { Button } from '../../components/ui/Button';
+import { EmptyState, LoadingState } from '../../components/ui/StateViews';
 import { SurfaceCard } from '../../components/ui/SurfaceCard';
 import { cardServiceRegistry } from '../../services/cards/cardServiceRegistry';
 import type { CardSummaryMetrics, QrCard } from '../../types/card.types';
 import type { AppRoute } from '../../types/navigation.types';
+import type { AsyncViewState } from '../../types/ui.types';
 import { cn } from '../../utils/cn';
 
 interface HomePageProps {
   userName: string;
+  isDemoMode: boolean;
   summary: CardSummaryMetrics;
   cards: QrCard[];
+  viewState: AsyncViewState;
+  cardsErrorMessage: string | null;
   hideSensitiveSerial: boolean;
   onNavigate: (route: AppRoute) => void;
   onSelectCard: (cardId: string) => void;
+  onReloadCards: () => void;
 }
 
 export const HomePage: React.FC<HomePageProps> = ({
   userName,
+  isDemoMode,
   summary,
   cards,
+  viewState,
+  cardsErrorMessage,
   hideSensitiveSerial,
   onNavigate,
   onSelectCard,
+  onReloadCards,
 }) => {
   const recentCards = cards.slice(0, 3);
   const serviceCatalog = cardServiceRegistry.getActiveCatalog();
@@ -115,16 +125,38 @@ export const HomePage: React.FC<HomePageProps> = ({
             </button>
           </div>
 
-          <div className="space-y-2.5">
-            {recentCards.map((card) => (
-              <CardListTile
-                key={card.id}
-                card={card}
-                hideSensitiveSerial={hideSensitiveSerial}
-                onSelect={onSelectCard}
-              />
-            ))}
-          </div>
+          {viewState === 'loading' ? (
+            <LoadingState message="جارٍ تحميل كروتك..." />
+          ) : viewState === 'error' && cardsErrorMessage ? (
+            <AlertBanner
+              variant="warning"
+              title="تعذر جلب الكروت من قاعدة البيانات"
+              message={cardsErrorMessage}
+              action={
+                <Button size="md" variant="outline" onClick={onReloadCards}>
+                  إعادة المحاولة
+                </Button>
+              }
+            />
+          ) : recentCards.length === 0 ? (
+            <EmptyState
+              title="لا توجد كروت مسجلة بعد"
+              description="حسابك لا يحتوي على كروت مفعلة حاليًا. يمكنك إضافة كارت عند تفعيل ربط الكروت."
+              actionLabel="الانتقال إلى إضافة كارت"
+              onAction={() => onNavigate('add_card')}
+            />
+          ) : (
+            <div className="space-y-2.5">
+              {recentCards.map((card) => (
+                <CardListTile
+                  key={card.id}
+                  card={card}
+                  hideSensitiveSerial={hideSensitiveSerial}
+                  onSelect={onSelectCard}
+                />
+              ))}
+            </div>
+          )}
         </section>
 
         {/* Supported Card Types Overview */}
@@ -165,10 +197,12 @@ export const HomePage: React.FC<HomePageProps> = ({
         </section>
       </div>
 
-      <AlertBanner
-        variant="info"
-        message="البيانات المعروضة حاليًا هي بيانات تجريبية محلية للمعاينة فقط ضمن المرحلة صفر، ولا ترتبط بقاعدة بيانات حقيقية."
-      />
+      {isDemoMode && (
+        <AlertBanner
+          variant="info"
+          message="أنت تتصفح الآن وضع المعاينة المحلية ببيانات تجريبية معزولة تمامًا عن قاعدة البيانات الحقيقية."
+        />
+      )}
     </div>
   );
 };

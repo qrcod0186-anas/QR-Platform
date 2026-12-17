@@ -10,11 +10,13 @@ import type { AsyncViewState } from '../../types/ui.types';
 import { cn } from '../../utils/cn';
 
 interface MyCardsPageProps {
+  isDemoMode: boolean;
   cards: QrCard[];
   viewState: AsyncViewState;
+  cardsErrorMessage: string | null;
   hideSensitiveSerial: boolean;
   onChangeViewState: (state: AsyncViewState) => void;
-  onSimulateReload: () => void;
+  onReload: () => void;
   onSelectCard: (cardId: string) => void;
   onNavigate: (route: AppRoute) => void;
 }
@@ -28,11 +30,13 @@ const STATUS_FILTERS: Array<{ value: 'all' | CardStatus; labelAr: string }> = [
 ];
 
 export const MyCardsPage: React.FC<MyCardsPageProps> = ({
+  isDemoMode,
   cards,
   viewState,
+  cardsErrorMessage,
   hideSensitiveSerial,
   onChangeViewState,
-  onSimulateReload,
+  onReload,
   onSelectCard,
   onNavigate,
 }) => {
@@ -73,7 +77,7 @@ export const MyCardsPage: React.FC<MyCardsPageProps> = ({
         <div className="flex items-center gap-2">
           <Button
             variant="outline"
-            onClick={onSimulateReload}
+            onClick={onReload}
             leadingIcon={<RefreshCw className="h-4 w-4" aria-hidden="true" />}
           >
             تحديث
@@ -121,7 +125,7 @@ export const MyCardsPage: React.FC<MyCardsPageProps> = ({
         </div>
       </div>
 
-      {/* Interactive Status Filter Tabs & Phase 0 State Switcher */}
+      {/* Interactive Status Filter Tabs & Optional Demo State Switcher */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div
           role="tablist"
@@ -150,22 +154,24 @@ export const MyCardsPage: React.FC<MyCardsPageProps> = ({
           })}
         </div>
 
-        <div className="flex items-center gap-2 text-xs">
-          <label htmlFor="view-state-preview" className="text-slate-500 whitespace-nowrap dark:text-slate-400">
-            حالة العرض:
-          </label>
-          <select
-            id="view-state-preview"
-            value={viewState}
-            onChange={(e) => onChangeViewState(e.target.value as AsyncViewState)}
-            className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
-          >
-            <option value="ready">بيانات تجريبية</option>
-            <option value="loading">حالة التحميل</option>
-            <option value="empty">حالة الفراغ</option>
-            <option value="error">حالة الخطأ</option>
-          </select>
-        </div>
+        {isDemoMode && (
+          <div className="flex items-center gap-2 text-xs">
+            <label htmlFor="view-state-preview" className="text-slate-500 whitespace-nowrap dark:text-slate-400">
+              حالة العرض:
+            </label>
+            <select
+              id="view-state-preview"
+              value={viewState}
+              onChange={(e) => onChangeViewState(e.target.value as AsyncViewState)}
+              className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+            >
+              <option value="ready">بيانات تجريبية</option>
+              <option value="loading">حالة التحميل</option>
+              <option value="empty">حالة الفراغ</option>
+              <option value="error">حالة الخطأ</option>
+            </select>
+          </div>
+        )}
       </div>
 
       {/* Main Content Area by View State */}
@@ -174,21 +180,24 @@ export const MyCardsPage: React.FC<MyCardsPageProps> = ({
       ) : viewState === 'error' ? (
         <ErrorState
           title="تعذر تحميل الكروت"
-          description="هذه محاكاة لحالة الخطأ للتأكد من وضوح الرسائل للمستخدم عند انقطاع الاتصال."
-          onAction={() => onChangeViewState('ready')}
-          actionLabel="العودة للبيانات التجريبية"
+          description={
+            cardsErrorMessage ??
+            'تعذر جلب قائمة الكروت حاليًا. يرجى التحقق من الاتصال والمحاولة مرة أخرى.'
+          }
+          onAction={() => (isDemoMode ? onChangeViewState('ready') : onReload())}
+          actionLabel={isDemoMode ? 'العودة للبيانات التجريبية' : 'إعادة المحاولة'}
         />
       ) : viewState === 'empty' || filteredCards.length === 0 ? (
         <EmptyState
           title={cards.length === 0 || viewState === 'empty' ? 'لا توجد كروت مسجلة بعد' : 'لا توجد نتائج مطابقة'}
           description={
-            viewState === 'empty'
+            cards.length === 0 || viewState === 'empty'
               ? 'ابدأ بمسح كارت QR جديد لإضافته إلى حسابك وإدارة بياناته.'
               : 'جرّب تغيير معايير البحث أو إزالة التصفية لعرض جميع الكروت.'
           }
-          actionLabel={viewState === 'empty' ? 'إضافة كارت جديد' : 'إعادة ضبط التصفية'}
+          actionLabel={cards.length === 0 || viewState === 'empty' ? 'إضافة كارت جديد' : 'إعادة ضبط التصفية'}
           onAction={() => {
-            if (viewState === 'empty') {
+            if (cards.length === 0 || viewState === 'empty') {
               onNavigate('add_card');
             } else {
               setStatusFilter('all');
