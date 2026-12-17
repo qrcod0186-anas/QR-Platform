@@ -65,13 +65,20 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               </dd>
             </div>
 
-            <div className="flex items-center justify-between gap-4 py-3.5">
+            <div className="flex items-start justify-between gap-4 py-3.5">
               <dt className="flex items-center gap-2 text-slate-500 dark:text-slate-400">
                 <Phone className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>رقم الجوال</span>
               </dt>
-              <dd className="font-mono font-medium text-slate-900 tabular-nums dark:text-slate-100" dir="ltr">
-                {user.phone || 'غير محدد'}
+              <dd className="text-end space-y-1">
+                <span className="block font-mono font-medium text-slate-900 tabular-nums dark:text-slate-100" dir="ltr">
+                  {user.phone || 'غير محدد'}
+                </span>
+                {!isDemoMode && user.phoneSource === 'metadata_temp' && (
+                  <span className="block text-xs text-amber-700 dark:text-amber-400">
+                    عرض مؤقت من بيانات التسجيل — غير محفوظ في سجل الملف الشخصي
+                  </span>
+                )}
               </dd>
             </div>
 

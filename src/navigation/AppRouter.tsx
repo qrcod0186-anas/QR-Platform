@@ -85,10 +85,15 @@ export const AppRouter: React.FC = () => {
     );
   }
 
-  // Non-bypassable gate for inactive/suspended accounts or missing profile rows
+  // Non-bypassable gate for inactive/suspended accounts or profile verification errors
   if (authMode === 'inactive_account') {
+    const gateTitle =
+      user && user.accountStatus !== 'active'
+        ? 'حالة الحساب غير نشطة'
+        : 'تعذر التحقق من ملف الحساب';
+
     return (
-      <AuthLayout title="حالة الحساب غير نشطة">
+      <AuthLayout title={gateTitle}>
         <div className="mx-auto w-full max-w-md">
           <SurfaceCard padding="lg" className="space-y-5">
             <AlertBanner

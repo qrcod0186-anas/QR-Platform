@@ -81,25 +81,78 @@ function mapUserProfile(authUser: User, profileRow: RawProfileRow): UserProfile 
   const displayName =
     profileRow.display_name ??
     profileRow.full_name ??
+    (typeof meta.full_name === 'string' ? meta.full_name : undefined) ??
     (typeof meta.display_name === 'string' ? meta.display_name : undefined) ??
     authUser.email ??
     'مستخدم';
 
-  const phone =
-    profileRow.phone_e164 ??
-    profileRow.phone ??
-    (typeof meta.phone_e164 === 'string' ? meta.phone_e164 : '') ??
-    '';
+  const profilePhone = typeof profileRow.phone_e164 === 'string' ? profileRow.phone_e164.trim() : '';
+  const metadataPhone = typeof meta.phone_e164 === 'string' ? meta.phone_e164.trim() : '';
+
+  let phone = '';
+  let phoneSource: UserProfile['phoneSource'] = 'none';
+
+  if (profilePhone) {
+    phone = profilePhone;
+    phoneSource = 'profile';
+  } else if (metadataPhone) {
+    phone = metadataPhone;
+    phoneSource = 'metadata_temp';
+  }
 
   return {
     id: authUser.id,
     fullName: displayName,
     email: authUser.email ?? '',
     phone,
+    phoneSource,
     city: profileRow.city ?? undefined,
     accountStatus: profileRow.account_status ?? 'inactive',
     createdAt: profileRow.created_at ?? authUser.created_at,
     isDemoData: false,
+  };
+}
+
+function classifyPostgrestProfileError(error: {
+  code?: string;
+  message?: string;
+  details?: string | null;
+}): AuthSessionSnapshot {
+  const code = error.code ?? '';
+  const message = error.message ?? '';
+  const lowerMessage = message.toLowerCase();
+
+  if (isNetworkErrorMessage(message)) {
+    return {
+      status: 'connection_error',
+      user: null,
+      errorCode: 'NETWORK_ERROR',
+      message: 'تعذر الاتصال بقاعدة البيانات للتحقق من حالة الحساب.',
+    };
+  }
+
+  if (
+    code === '42501' ||
+    lowerMessage.includes('permission denied') ||
+    lowerMessage.includes('insufficient_privilege') ||
+    lowerMessage.includes('row-level security')
+  ) {
+    return {
+      status: 'inactive_account',
+      user: null,
+      errorCode: 'PROFILE_ACCESS_DENIED',
+      message:
+        'رفضت قاعدة البيانات قراءة سجل الملف الشخصي بسبب صلاحيات الوصول (RLS). لا يمكن متابعة الدخول دون التحقق من الحساب.',
+    };
+  }
+
+  return {
+    status: 'inactive_account',
+    user: null,
+    errorCode: 'PROFILE_QUERY_ERROR',
+    message: code
+      ? `تعذر قراءة ملف المستخدم من قاعدة البيانات (رمز الخطأ: ${code}). لا يمكن متابعة الدخول دون التحقق من الحساب.`
+      : 'تعذر قراءة ملف المستخدم من قاعدة البيانات بسبب خطأ في الاستعلام. لا يمكن متابعة الدخول دون التحقق من الحساب.',
   };
 }
 
@@ -121,20 +174,7 @@ async function resolveActiveProfile(authUser: User): Promise<AuthSessionSnapshot
       .maybeSingle();
 
     if (error) {
-      if (isNetworkErrorMessage(error.message)) {
-        return {
-          status: 'connection_error',
-          user: null,
-          errorCode: 'NETWORK_ERROR',
-          message: 'تعذر الاتصال بقاعدة البيانات للتحقق من حالة الحساب.',
-        };
-      }
-      return {
-        status: 'inactive_account',
-        user: null,
-        errorCode: 'PROFILE_NOT_FOUND',
-        message: 'تعذر قراءة ملف المستخدم من قاعدة البيانات. لا يمكن متابعة الدخول دون التحقق من الحساب.',
-      };
+      return classifyPostgrestProfileError(error);
     }
 
     const profileRow = data as RawProfileRow | null;
@@ -143,7 +183,7 @@ async function resolveActiveProfile(authUser: User): Promise<AuthSessionSnapshot
         status: 'inactive_account',
         user: null,
         errorCode: 'PROFILE_NOT_FOUND',
-        message: 'ملف الحساب غير مكتمل في قاعدة البيانات. يرجى المحاولة لاحقًا أو التواصل مع الدعم.',
+        message: 'لم يتم العثور على سجل الملف الشخصي للمستخدم في قاعدة البيانات.',
       };
     }
 
@@ -166,8 +206,8 @@ async function resolveActiveProfile(authUser: User): Promise<AuthSessionSnapshot
     return {
       status: isNetworkErrorMessage(msg) ? 'connection_error' : 'inactive_account',
       user: null,
-      errorCode: isNetworkErrorMessage(msg) ? 'NETWORK_ERROR' : 'UNKNOWN',
-      message: 'حدث خطأ أثناء التحقق من ملف الحساب.',
+      errorCode: isNetworkErrorMessage(msg) ? 'NETWORK_ERROR' : 'PROFILE_QUERY_ERROR',
+      message: 'حدث خطأ غير متوقع أثناء التحقق من ملف الحساب.',
     };
   }
 }
@@ -323,12 +363,14 @@ class SupabaseAuthService implements AuthServicePort {
     }
 
     try {
+      const normalizedName = payload.fullName.trim();
       const { data, error } = await supabase.auth.signUp({
         email: payload.email.trim(),
         password: payload.password,
         options: {
           data: {
-            display_name: payload.fullName.trim(),
+            full_name: normalizedName,
+            display_name: normalizedName,
             phone_e164: phoneE164,
           },
         },

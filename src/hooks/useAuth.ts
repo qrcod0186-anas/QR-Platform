@@ -113,7 +113,12 @@ export function useAuth() {
       return result;
     }
 
-    if (result.errorCode === 'ACCOUNT_INACTIVE' || result.errorCode === 'PROFILE_NOT_FOUND') {
+    if (
+      result.errorCode === 'ACCOUNT_INACTIVE' ||
+      result.errorCode === 'PROFILE_NOT_FOUND' ||
+      result.errorCode === 'PROFILE_ACCESS_DENIED' ||
+      result.errorCode === 'PROFILE_QUERY_ERROR'
+    ) {
       setAuthMode('inactive_account');
       setSessionErrorMessage(result.message);
       return result;
@@ -148,7 +153,12 @@ export function useAuth() {
       return result;
     }
 
-    if (result.errorCode === 'ACCOUNT_INACTIVE' || result.errorCode === 'PROFILE_NOT_FOUND') {
+    if (
+      result.errorCode === 'ACCOUNT_INACTIVE' ||
+      result.errorCode === 'PROFILE_NOT_FOUND' ||
+      result.errorCode === 'PROFILE_ACCESS_DENIED' ||
+      result.errorCode === 'PROFILE_QUERY_ERROR'
+    ) {
       setAuthMode('inactive_account');
       setSessionErrorMessage(result.message);
       return result;

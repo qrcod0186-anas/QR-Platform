@@ -13,6 +13,7 @@ export interface UserProfile {
   fullName: string;
   email: string;
   phone: string;
+  phoneSource?: 'profile' | 'metadata_temp' | 'none';
   city?: string;
   accountStatus: AccountStatus;
   createdAt: string;
