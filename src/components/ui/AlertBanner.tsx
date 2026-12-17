@@ -14,30 +14,30 @@ interface AlertBannerProps {
 
 const ALERT_STYLES: Record<
   AlertVariant,
-  { container: string; iconColor: string; Icon: React.FC<{ className?: string }> }
+  { container: string; iconColor: string; titleColor: string; Icon: React.FC<{ className?: string }> }
 > = {
   info: {
-    container:
-      'border-blue-200 bg-blue-50/70 text-slate-800 dark:border-blue-900/60 dark:bg-blue-950/30 dark:text-slate-200',
-    iconColor: 'text-blue-700 dark:text-blue-400',
+    container: 'border-[#D4AF37]/30 bg-[#D4AF37]/10 text-[#E5D7AA]',
+    iconColor: 'text-[#D4AF37]',
+    titleColor: 'text-[#F3D578]',
     Icon: Info,
   },
   success: {
-    container:
-      'border-emerald-200 bg-emerald-50/70 text-slate-800 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-slate-200',
-    iconColor: 'text-emerald-700 dark:text-emerald-400',
+    container: 'border-emerald-500/35 bg-emerald-950/35 text-emerald-100',
+    iconColor: 'text-emerald-300',
+    titleColor: 'text-emerald-200',
     Icon: CheckCircle2,
   },
   warning: {
-    container:
-      'border-amber-200 bg-amber-50/70 text-slate-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-slate-200',
-    iconColor: 'text-amber-700 dark:text-amber-400',
+    container: 'border-[#D4AF37]/45 bg-[#D4AF37]/12 text-[#F5E6B8]',
+    iconColor: 'text-[#F3D578]',
+    titleColor: 'text-[#F3D578]',
     Icon: AlertTriangle,
   },
   error: {
-    container:
-      'border-rose-200 bg-rose-50/70 text-slate-800 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-slate-200',
-    iconColor: 'text-rose-700 dark:text-rose-400',
+    container: 'border-rose-500/40 bg-rose-950/40 text-rose-100',
+    iconColor: 'text-rose-400',
+    titleColor: 'text-rose-200',
     Icon: AlertCircle,
   },
 };
@@ -63,8 +63,8 @@ export const AlertBanner: React.FC<AlertBannerProps> = ({
     >
       <IconComponent className={cn('mt-0.5 h-5 w-5 shrink-0', style.iconColor)} />
       <div className="min-w-0 flex-1 space-y-1">
-        {title && <p className="font-semibold text-slate-900 dark:text-slate-100">{title}</p>}
-        <p className="leading-relaxed text-slate-700 dark:text-slate-300">{message}</p>
+        {title && <p className={cn('font-semibold', style.titleColor)}>{title}</p>}
+        <p className="leading-relaxed">{message}</p>
         {action && <div className="pt-2">{action}</div>}
       </div>
     </div>

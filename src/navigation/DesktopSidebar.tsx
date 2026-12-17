@@ -37,10 +37,10 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
   onSignOut,
 }) => {
   return (
-    <aside className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col lg:border-l lg:border-slate-200 lg:bg-white dark:lg:border-slate-800 dark:lg:bg-slate-900">
-      <div className="flex h-16 items-center gap-3 border-b border-slate-100 px-5 dark:border-slate-800">
+    <aside className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col lg:border-l lg:border-[#D4AF37]/20 lg:bg-[#0D0D11]">
+      <div className="flex h-16 items-center gap-3 border-b border-[#D4AF37]/20 px-5">
         <QrCodMark className="h-8 w-8" />
-        <span className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap dark:text-slate-100">
+        <span className="text-lg font-extrabold tracking-tight text-[#F3D578] whitespace-nowrap">
           QR Cod
         </span>
       </div>
@@ -58,10 +58,10 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
               onClick={() => onNavigate(item.route)}
               aria-current={isActive ? 'page' : undefined}
               className={cn(
-                'flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium whitespace-nowrap transition-colors cursor-pointer',
+                'flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-bold whitespace-nowrap transition-colors cursor-pointer',
                 isActive
-                  ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-400'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
+                  ? 'border border-[#D4AF37]/35 bg-[#D4AF37]/15 text-[#F3D578]'
+                  : 'border border-transparent text-[#C8C0AA] hover:bg-white/5 hover:text-[#F3D578]'
               )}
             >
               <SidebarIcon iconKey={item.iconKey} />
@@ -71,19 +71,19 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
         })}
       </nav>
 
-      <div className="border-t border-slate-100 p-4 space-y-3 dark:border-slate-800">
+      <div className="border-t border-[#D4AF37]/20 p-4 space-y-3">
         <div className="px-2">
-          <p className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+          <p className="truncate text-sm font-bold text-[#F5F0E1]">
             {userName}
           </p>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
+          <p className="text-xs text-[#A69E88]">
             {isDemoMode ? 'وضع المعاينة المحلية (DEMO)' : 'حساب نشط'}
           </p>
         </div>
         <button
           type="button"
           onClick={onSignOut}
-          className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3.5 py-2 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 cursor-pointer"
+          className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3.5 py-2 text-sm font-medium text-[#C8C0AA] transition-colors hover:bg-white/5 hover:text-[#F3D578] cursor-pointer"
         >
           <LogOut className="h-4 w-4 shrink-0" aria-hidden="true" />
           <span>{isDemoMode ? 'العودة لشاشات الدخول' : 'تسجيل الخروج'}</span>

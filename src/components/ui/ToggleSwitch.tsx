@@ -19,9 +19,9 @@ export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
   return (
     <div className="flex min-h-[56px] items-center justify-between gap-4 py-3">
       <div className="min-w-0 flex-1 space-y-0.5">
-        <p className="text-sm font-medium text-slate-900 dark:text-slate-100">{label}</p>
+        <p className="text-sm font-semibold text-[#F5F0E1]">{label}</p>
         {description && (
-          <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+          <p className="text-xs leading-relaxed text-[#A69E88]">
             {description}
           </p>
         )}
@@ -34,13 +34,13 @@ export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
         disabled={disabled}
         onClick={() => onChange(!checked)}
         className={cn(
-          'relative inline-flex h-7 w-12 shrink-0 items-center rounded-full p-0.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:opacity-50 cursor-pointer',
-          checked ? 'bg-blue-700 dark:bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
+          'relative inline-flex h-7 w-12 shrink-0 items-center rounded-full p-0.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D4AF37] disabled:opacity-50 cursor-pointer',
+          checked ? 'bg-[#D4AF37]' : 'bg-white/15'
         )}
       >
         <span
           className={cn(
-            'inline-block h-6 w-6 rounded-full bg-white shadow-xs transition-transform duration-150',
+            'inline-block h-6 w-6 rounded-full bg-[#09090B] shadow-xs transition-transform duration-150',
             checked ? '-translate-x-5' : 'translate-x-0'
           )}
         />

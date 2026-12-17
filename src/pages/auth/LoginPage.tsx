@@ -110,7 +110,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   onClearFeedback();
                   onNavigateAuth('forgot_password');
                 }}
-                className="min-h-[44px] px-1 text-xs font-medium text-blue-700 hover:underline dark:text-blue-400 cursor-pointer"
+                className="min-h-[44px] px-1 text-xs font-semibold text-[#F3D578] hover:underline cursor-pointer"
               >
                 نسيت كلمة المرور؟
               </button>
@@ -127,7 +127,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             </Button>
           </form>
 
-          <div className="border-t border-slate-100 pt-4 text-center text-sm text-slate-600 dark:border-slate-800 dark:text-slate-400">
+          <div className="border-t border-[#D4AF37]/15 pt-4 text-center text-sm text-[#A69E88]">
             ليس لديك حساب بعد؟{' '}
             <button
               type="button"
@@ -135,7 +135,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 onClearFeedback();
                 onNavigateAuth('register');
               }}
-              className="font-semibold text-blue-700 hover:underline dark:text-blue-400 cursor-pointer"
+              className="font-bold text-[#F3D578] hover:underline cursor-pointer"
             >
               إنشاء حساب جديد
             </button>

@@ -151,7 +151,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
             </Button>
           </form>
 
-          <div className="border-t border-slate-100 pt-4 text-center text-sm text-slate-600 dark:border-slate-800 dark:text-slate-400">
+          <div className="border-t border-[#D4AF37]/15 pt-4 text-center text-sm text-[#A69E88]">
             لديك حساب بالفعل؟{' '}
             <button
               type="button"
@@ -159,7 +159,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                 onClearFeedback();
                 onNavigateAuth('login');
               }}
-              className="font-semibold text-blue-700 hover:underline dark:text-blue-400 cursor-pointer"
+              className="font-bold text-[#F3D578] hover:underline cursor-pointer"
             >
               تسجيل الدخول
             </button>

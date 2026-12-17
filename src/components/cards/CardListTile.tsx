@@ -53,7 +53,7 @@ export const CardListTile: React.FC<CardListTileProps> = ({
     <button
       type="button"
       onClick={() => onSelect(card.id)}
-      className="group flex min-h-[76px] w-full items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-4 text-start transition-colors hover:border-slate-300 hover:bg-slate-50/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-slate-700 dark:hover:bg-slate-800/60 cursor-pointer"
+      className="group flex min-h-[76px] w-full items-center justify-between gap-4 rounded-2xl border border-[#D4AF37]/25 bg-gradient-to-br from-[#16161C] to-[#0D0D11] p-4 text-start shadow-lg shadow-black/25 transition-all hover:border-[#D4AF37]/60 hover:from-[#1B1B22] hover:to-[#111116] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D4AF37] cursor-pointer"
     >
       <div className="flex min-w-0 flex-1 items-center gap-3.5">
         <div
@@ -68,20 +68,20 @@ export const CardListTile: React.FC<CardListTileProps> = ({
 
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex items-center gap-2">
-            <h3 className="truncate text-sm font-semibold text-slate-900 sm:text-base dark:text-slate-100">
+            <h3 className="truncate text-sm font-bold text-[#F5F0E1] sm:text-base">
               {card.title}
             </h3>
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
-            <span>{serviceTitle}</span>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#A69E88]">
+            <span className="text-[#C8C0AA]">{serviceTitle}</span>
             <span aria-hidden="true">·</span>
-            <span className={cn('inline-flex items-center gap-1 font-medium', statusMeta.textClass)}>
+            <span className={cn('inline-flex items-center gap-1 font-semibold', statusMeta.textClass)}>
               <StatusGlyph status={card.status} />
               <span>{statusMeta.labelAr}</span>
             </span>
             <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums" dir="ltr">
+            <span className="font-mono tabular-nums text-[#C8C0AA]" dir="ltr">
               {hideSensitiveSerial ? '••••••' : card.serialNumber}
             </span>
             <span className="hidden sm:inline" aria-hidden="true">
@@ -93,7 +93,7 @@ export const CardListTile: React.FC<CardListTileProps> = ({
       </div>
 
       <ChevronLeft
-        className="h-5 w-5 shrink-0 text-slate-400 transition-transform duration-150 group-hover:-translate-x-0.5 dark:text-slate-500"
+        className="h-5 w-5 shrink-0 text-[#D4AF37]/70 transition-transform duration-150 group-hover:-translate-x-0.5 group-hover:text-[#F3D578]"
         aria-hidden="true"
       />
     </button>

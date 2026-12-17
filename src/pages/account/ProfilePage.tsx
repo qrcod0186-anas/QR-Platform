@@ -35,15 +35,15 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 
       <div className="grid gap-6 lg:grid-cols-12">
         <SurfaceCard padding="lg" className="space-y-5 lg:col-span-7">
-          <div className="flex items-center gap-4 border-b border-slate-100 pb-5 dark:border-slate-800">
-            <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-400">
+          <div className="flex items-center gap-4 border-b border-[#D4AF37]/15 pb-5">
+            <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-[#D4AF37]/35 bg-[#D4AF37]/15 text-[#F3D578]">
               <UserIcon className="h-7 w-7" aria-hidden="true" />
             </div>
             <div className="min-w-0 flex-1 space-y-0.5">
-              <h2 className="truncate text-lg font-bold text-slate-900 dark:text-slate-100">
+              <h2 className="truncate text-lg font-extrabold text-[#F3D578]">
                 {user.fullName}
               </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
+              <p className="text-xs text-[#A69E88]">
                 عضو منذ {formatArabicDate(user.createdAt)} ·{' '}
                 {isDemoMode
                   ? 'حساب تجريبي'
@@ -54,28 +54,28 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             </div>
           </div>
 
-          <dl className="divide-y divide-slate-100 text-sm dark:divide-slate-800">
+          <dl className="divide-y divide-[#D4AF37]/15 text-sm">
             <div className="flex items-center justify-between gap-4 py-3.5">
-              <dt className="flex items-center gap-2 text-slate-500 dark:text-slate-400">
-                <Mail className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <dt className="flex items-center gap-2 text-[#A69E88]">
+                <Mail className="h-4 w-4 shrink-0 text-[#D4AF37]/75" aria-hidden="true" />
                 <span>البريد الإلكتروني</span>
               </dt>
-              <dd className="font-medium text-slate-900 dark:text-slate-100" dir="ltr">
+              <dd className="font-semibold text-[#F5F0E1]" dir="ltr">
                 {user.email}
               </dd>
             </div>
 
             <div className="flex items-start justify-between gap-4 py-3.5">
-              <dt className="flex items-center gap-2 text-slate-500 dark:text-slate-400">
-                <Phone className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <dt className="flex items-center gap-2 text-[#A69E88]">
+                <Phone className="h-4 w-4 shrink-0 text-[#D4AF37]/75" aria-hidden="true" />
                 <span>رقم الجوال</span>
               </dt>
               <dd className="text-end space-y-1">
-                <span className="block font-mono font-medium text-slate-900 tabular-nums dark:text-slate-100" dir="ltr">
+                <span className="block font-mono font-semibold text-[#F5F0E1] tabular-nums" dir="ltr">
                   {user.phone || 'غير محدد'}
                 </span>
                 {!isDemoMode && user.phoneSource === 'metadata_temp' && (
-                  <span className="block text-xs text-amber-700 dark:text-amber-400">
+                  <span className="block text-xs text-[#F3D578]">
                     عرض مؤقت من بيانات التسجيل — غير محفوظ في سجل الملف الشخصي
                   </span>
                 )}
@@ -84,11 +84,11 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 
             {user.city && (
               <div className="flex items-center justify-between gap-4 py-3.5">
-                <dt className="flex items-center gap-2 text-slate-500 dark:text-slate-400">
-                  <MapPin className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <dt className="flex items-center gap-2 text-[#A69E88]">
+                  <MapPin className="h-4 w-4 shrink-0 text-[#D4AF37]/75" aria-hidden="true" />
                   <span>المدينة</span>
                 </dt>
-                <dd className="font-medium text-slate-900 dark:text-slate-100">{user.city}</dd>
+                <dd className="font-semibold text-[#F5F0E1]">{user.city}</dd>
               </div>
             )}
           </dl>
@@ -96,19 +96,19 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 
         <div className="space-y-4 lg:col-span-5">
           <SurfaceCard padding="md" className="space-y-4">
-            <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+            <h3 className="text-base font-bold text-[#F3D578]">
               ملخص الحساب والكروت
             </h3>
             <div className="grid grid-cols-2 gap-3">
-              <div className="rounded-xl bg-slate-50 p-3 dark:bg-slate-800/60">
-                <p className="text-xs text-slate-500 dark:text-slate-400">الكروت المملوكة</p>
-                <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums dark:text-slate-100">
+              <div className="rounded-xl border border-[#D4AF37]/20 bg-[#09090B]/80 p-3">
+                <p className="text-xs text-[#A69E88]">الكروت المملوكة</p>
+                <p className="mt-1 text-xl font-extrabold text-[#F5F0E1] tabular-nums">
                   {summary.total}
                 </p>
               </div>
-              <div className="rounded-xl bg-slate-50 p-3 dark:bg-slate-800/60">
-                <p className="text-xs text-slate-500 dark:text-slate-400">الكروت النشطة</p>
-                <p className="mt-1 text-xl font-bold text-emerald-700 tabular-nums dark:text-emerald-400">
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/25 p-3">
+                <p className="text-xs text-emerald-300">الكروت النشطة</p>
+                <p className="mt-1 text-xl font-extrabold text-emerald-200 tabular-nums">
                   {summary.active}
                 </p>
               </div>

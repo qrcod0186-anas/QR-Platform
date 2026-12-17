@@ -48,20 +48,20 @@ export const AddCardPage: React.FC = () => {
     <div className="grid gap-6 lg:grid-cols-12">
       {/* Camera QR Scanner Panel */}
       <SurfaceCard padding="md" className="space-y-4 lg:col-span-7">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
+        <div className="flex items-center justify-between border-b border-[#D4AF37]/15 pb-3">
           <div className="space-y-0.5">
-            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+            <h2 className="text-base font-extrabold text-[#F3D578]">
               مسح رمز QR المطبوع على الكارت
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
+            <p className="text-xs text-[#A69E88]">
               وجّه كاميرا الهاتف نحو الكود الموجود على الكارت لربطه وتفعيله على حسابك.
             </p>
           </div>
-          <QrCode className="h-5 w-5 text-blue-700 dark:text-blue-400" aria-hidden="true" />
+          <QrCode className="h-5 w-5 text-[#D4AF37]" aria-hidden="true" />
         </div>
 
         {/* Camera Viewport / Unavailable Fallback State */}
-        <div className="relative flex aspect-[4/3] w-full flex-col items-center justify-center overflow-hidden rounded-2xl border border-slate-200 bg-slate-100 dark:border-slate-800 dark:bg-slate-950">
+        <div className="relative flex aspect-[4/3] w-full flex-col items-center justify-center overflow-hidden rounded-2xl border border-[#D4AF37]/30 bg-[#09090B]">
           <video
             ref={videoRef}
             playsInline
@@ -76,7 +76,7 @@ export const AddCardPage: React.FC = () => {
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-0 flex items-center justify-center"
               >
-                <div className="h-44 w-44 rounded-2xl border-2 border-white/90 shadow-[0_0_0_9999px_rgba(15,23,42,0.45)]" />
+                <div className="h-44 w-44 rounded-2xl border-2 border-[#D4AF37] shadow-[0_0_0_9999px_rgba(9,9,11,0.65)]" />
               </div>
               <div className="absolute right-4 bottom-4 left-4 flex justify-center">
                 <Button variant="secondary" onClick={stopCamera}>
@@ -86,21 +86,21 @@ export const AddCardPage: React.FC = () => {
             </>
           ) : isCameraUnavailable ? (
             <div className="flex max-w-sm flex-col items-center px-6 py-8 text-center">
-              <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-400">
+              <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-[#D4AF37]/35 bg-[#D4AF37]/15 text-[#F3D578]">
                 {availability === 'permission_denied' ? (
                   <ShieldAlert className="h-6 w-6" aria-hidden="true" />
                 ) : (
                   <CameraOff className="h-6 w-6" aria-hidden="true" />
                 )}
               </div>
-              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+              <h3 className="text-sm font-bold text-[#F5E6B8]">
                 {availability === 'permission_denied'
                   ? 'إذن الكاميرا غير مفعّل'
                   : availability === 'no_device'
                     ? 'لا توجد كاميرا متصلة'
                     : 'الكاميرا غير متاحة في هذه البيئة'}
               </h3>
-              <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+              <p className="mt-1.5 text-xs leading-relaxed text-[#A69E88]">
                 {errorMessage ??
                   'قد تكون الكاميرا محجوبة داخل نافذة المعاينة أو غير مدعومة في هذا المتصفح. عند تغليف التطبيق لنظام Android عبر Capacitor سيتوفر المسح المباشر بكاميرا الهاتف.'}
               </p>
@@ -116,13 +116,13 @@ export const AddCardPage: React.FC = () => {
             </div>
           ) : (
             <div className="flex max-w-sm flex-col items-center px-6 py-8 text-center">
-              <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-400">
+              <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-[#D4AF37]/30 bg-[#D4AF37]/10 text-[#F3D578]">
                 <Camera className="h-6 w-6" aria-hidden="true" />
               </div>
-              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+              <h3 className="text-sm font-bold text-[#F5E6B8]">
                 الكاميرا جاهزة للتشغيل
               </h3>
-              <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+              <p className="mt-1.5 text-xs leading-relaxed text-[#A69E88]">
                 اضغط على زر تشغيل الكاميرا لفتح عدسة المسح وطلب صلاحية الوصول إلى الكاميرا.
               </p>
               <div className="mt-4">
@@ -147,11 +147,11 @@ export const AddCardPage: React.FC = () => {
       {/* Manual Activation Code Fallback */}
       <SurfaceCard padding="md" className="flex flex-col justify-between space-y-5 lg:col-span-5">
         <div className="space-y-4">
-          <div className="space-y-1 border-b border-slate-100 pb-3 dark:border-slate-800">
-            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+          <div className="space-y-1 border-b border-[#D4AF37]/15 pb-3">
+            <h2 className="text-base font-extrabold text-[#F3D578]">
               إدخال رمز الكارت يدويًا
             </h2>
-            <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+            <p className="text-xs leading-relaxed text-[#A69E88]">
               في حال تعذر استخدام الكاميرا، يمكنك إدخال رمز هوية الكارت المطبوع أسفل رمز QR.
             </p>
           </div>
@@ -182,7 +182,7 @@ export const AddCardPage: React.FC = () => {
           </form>
         </div>
 
-        <div className="border-t border-slate-100 pt-4 text-xs leading-relaxed text-slate-500 dark:border-slate-800 dark:text-slate-400">
+        <div className="border-t border-[#D4AF37]/15 pt-4 text-xs leading-relaxed text-[#A69E88]">
           تذكير: شراء الكارت لا يفعّله تلقائيًا، ويمكن إهداء أي كارت غير مفعّل لشخص آخر ليقوم بتفعيله
           على حسابه الخاص.
         </div>

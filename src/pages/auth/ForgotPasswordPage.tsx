@@ -93,14 +93,14 @@ export const ForgotPasswordPage: React.FC<ForgotPasswordPageProps> = ({
             </Button>
           </form>
 
-          <div className="border-t border-slate-100 pt-4 text-center">
+          <div className="border-t border-[#D4AF37]/15 pt-4 text-center">
             <button
               type="button"
               onClick={() => {
                 onClearFeedback();
                 onNavigateAuth('login');
               }}
-              className="min-h-[44px] px-2 text-sm font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 cursor-pointer"
+              className="min-h-[44px] px-2 text-sm font-semibold text-[#C8C0AA] hover:text-[#F3D578] cursor-pointer"
             >
               العودة إلى تسجيل الدخول
             </button>

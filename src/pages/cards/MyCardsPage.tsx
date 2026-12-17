@@ -73,10 +73,10 @@ export const MyCardsPage: React.FC<MyCardsPageProps> = ({
       {/* Header & Add Card CTA */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="space-y-0.5">
-          <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+          <h2 className="text-lg font-extrabold text-[#F3D578]">
             قائمة الكروت المسجلة
           </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
+          <p className="text-xs text-[#A69E88]">
             يمكنك امتلاك عدد غير محدود من الكروت أو أكثر من كارت من النوع نفسه.
           </p>
         </div>
@@ -102,7 +102,7 @@ export const MyCardsPage: React.FC<MyCardsPageProps> = ({
       <div className="grid gap-3 md:grid-cols-12">
         <div className="relative md:col-span-7">
           <Search
-            className="pointer-events-none absolute top-1/2 right-3.5 h-4 w-4 -translate-y-1/2 text-slate-400"
+            className="pointer-events-none absolute top-1/2 right-3.5 h-4 w-4 -translate-y-1/2 text-[#D4AF37]/75"
             aria-hidden="true"
           />
           <input
@@ -111,7 +111,7 @@ export const MyCardsPage: React.FC<MyCardsPageProps> = ({
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="ابحث باسم الكارت أو الرقم التسلسلي..."
             aria-label="ابحث في كروتي"
-            className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white pr-10 pl-4 text-sm text-slate-900 placeholder:text-slate-400 focus-visible:outline-2 focus-visible:outline-blue-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            className="min-h-[44px] w-full rounded-xl border border-[#D4AF37]/30 bg-[#09090B] pr-10 pl-4 text-sm text-[#F5F0E1] placeholder:text-[#78715E] transition-colors focus:border-[#D4AF37] focus-visible:outline-2 focus-visible:outline-[#D4AF37]"
           />
         </div>
 
@@ -120,7 +120,7 @@ export const MyCardsPage: React.FC<MyCardsPageProps> = ({
             value={typeFilter}
             onChange={(e) => setTypeFilter(e.target.value as 'all' | CardTypeId)}
             aria-label="تصفية حسب نوع الكارت"
-            className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 focus-visible:outline-2 focus-visible:outline-blue-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            className="min-h-[44px] w-full rounded-xl border border-[#D4AF37]/30 bg-[#09090B] px-3.5 text-sm text-[#F5F0E1] transition-colors focus:border-[#D4AF37] focus-visible:outline-2 focus-visible:outline-[#D4AF37]"
           >
             <option value="all">جميع أنواع الكروت</option>
             {serviceTypes.map((service) => (
@@ -137,7 +137,7 @@ export const MyCardsPage: React.FC<MyCardsPageProps> = ({
         <div
           role="tablist"
           aria-label="تصفية حسب الحالة"
-          className="flex items-center gap-1 overflow-x-auto rounded-xl bg-slate-200/70 p-1 dark:bg-slate-800/80"
+          className="flex items-center gap-1 overflow-x-auto rounded-xl border border-[#D4AF37]/20 bg-[#121216] p-1"
         >
           {STATUS_FILTERS.map((tab) => {
             const active = statusFilter === tab.value;
@@ -149,10 +149,10 @@ export const MyCardsPage: React.FC<MyCardsPageProps> = ({
                 aria-selected={active}
                 onClick={() => setStatusFilter(tab.value)}
                 className={cn(
-                  'min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer',
+                  'min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer',
                   active
-                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-slate-100'
-                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                    ? 'bg-[#D4AF37] text-[#09090B] font-bold'
+                    : 'text-[#C8C0AA] hover:bg-white/5 hover:text-[#F3D578]'
                 )}
               >
                 {tab.labelAr}
@@ -163,14 +163,14 @@ export const MyCardsPage: React.FC<MyCardsPageProps> = ({
 
         {isDemoMode && (
           <div className="flex items-center gap-2 text-xs">
-            <label htmlFor="view-state-preview" className="text-slate-500 whitespace-nowrap dark:text-slate-400">
+            <label htmlFor="view-state-preview" className="text-[#A69E88] whitespace-nowrap">
               حالة العرض:
             </label>
             <select
               id="view-state-preview"
               value={viewState}
               onChange={(e) => onChangeViewState(e.target.value as AsyncViewState)}
-              className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+              className="min-h-[38px] rounded-lg border border-[#D4AF37]/30 bg-[#09090B] px-2.5 text-xs text-[#F5F0E1] focus:border-[#D4AF37] focus-visible:outline-2 focus-visible:outline-[#D4AF37]"
             >
               <option value="ready">بيانات تجريبية</option>
               <option value="loading">حالة التحميل</option>

@@ -21,26 +21,26 @@ export const TextInput: React.FC<TextInputProps> = ({
     <div className="flex flex-col gap-1.5">
       <label
         htmlFor={inputId}
-        className="text-sm font-medium text-slate-800 dark:text-slate-200"
+        className="text-sm font-semibold text-[#E5C76B]"
       >
         {label}
       </label>
       <input
         id={inputId}
         className={cn(
-          'min-h-[44px] w-full rounded-xl border bg-white px-4 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-blue-600 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500',
+          'min-h-[44px] w-full rounded-xl border bg-[#09090B] px-4 py-2.5 text-sm text-[#F5F0E1] placeholder:text-[#78715E] transition-colors focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[#D4AF37]',
           error
-            ? 'border-rose-500 dark:border-rose-500'
-            : 'border-slate-300 hover:border-slate-400 dark:border-slate-700 dark:hover:border-slate-600',
+            ? 'border-rose-500/70'
+            : 'border-[#D4AF37]/30 hover:border-[#D4AF37]/55 focus:border-[#D4AF37]',
           className
         )}
         aria-invalid={Boolean(error)}
         {...rest}
       />
       {error ? (
-        <p className="text-xs font-medium text-rose-600 dark:text-rose-400">{error}</p>
+        <p className="text-xs font-medium text-rose-300">{error}</p>
       ) : hint ? (
-        <p className="text-xs text-slate-500 dark:text-slate-400">{hint}</p>
+        <p className="text-xs text-[#A69E88]">{hint}</p>
       ) : null}
     </div>
   );

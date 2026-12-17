@@ -30,7 +30,7 @@ export const AppShellLayout: React.FC<AppShellLayoutProps> = ({
   const pageTitle = ROUTE_TITLES_AR[currentRoute];
 
   return (
-    <div className="flex min-h-dvh bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div className="flex min-h-dvh bg-[#09090B] text-[#F5F0E1]">
       <DesktopSidebar
         currentRoute={currentRoute}
         userName={userName}
@@ -41,7 +41,7 @@ export const AppShellLayout: React.FC<AppShellLayoutProps> = ({
 
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Compact Mobile & Desktop Top App Bar */}
-        <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/90 pt-safe backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/90">
+        <header className="sticky top-0 z-30 border-b border-[#D4AF37]/20 bg-[#09090B]/90 pt-safe backdrop-blur-md">
           <div className="mx-auto flex h-14 max-w-5xl items-center justify-between gap-4 px-4 sm:px-6 lg:h-16">
             <div className="flex min-w-0 items-center gap-2.5">
               {showBackButton && onBack ? (
@@ -49,7 +49,7 @@ export const AppShellLayout: React.FC<AppShellLayoutProps> = ({
                   type="button"
                   onClick={onBack}
                   aria-label="العودة للشاشة السابقة"
-                  className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                  className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-[#C8C0AA] transition-colors hover:bg-white/5 hover:text-[#F3D578] cursor-pointer"
                 >
                   <ArrowRight className="h-5 w-5" />
                 </button>
@@ -58,14 +58,14 @@ export const AppShellLayout: React.FC<AppShellLayoutProps> = ({
                   <QrCodMark className="h-8 w-8" />
                 </div>
               )}
-              <h1 className="truncate text-base font-bold text-slate-900 sm:text-lg dark:text-slate-100">
+              <h1 className="truncate text-base font-extrabold text-[#F3D578] sm:text-lg">
                 {pageTitle}
               </h1>
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
               {isDemoMode && (
-                <span className="hidden text-xs font-medium text-amber-700 sm:inline dark:text-amber-400">
+                <span className="hidden text-xs font-medium text-[#E5C76B] sm:inline">
                   معاينة تجريبية محلية
                 </span>
               )}
@@ -73,7 +73,7 @@ export const AppShellLayout: React.FC<AppShellLayoutProps> = ({
                 type="button"
                 onClick={() => onNavigate('settings')}
                 aria-label="الإعدادات"
-                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 lg:hidden dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100 cursor-pointer"
+                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-[#C8C0AA] transition-colors hover:bg-white/5 hover:text-[#F3D578] lg:hidden cursor-pointer"
               >
                 <Settings className="h-5 w-5" />
               </button>

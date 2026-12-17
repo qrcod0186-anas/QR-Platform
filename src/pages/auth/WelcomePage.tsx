@@ -40,42 +40,42 @@ export const WelcomePage: React.FC<WelcomePageProps> = ({
           {/* Main Hero Introduction */}
           <div className="flex flex-col justify-between space-y-6 lg:col-span-7">
             <div className="space-y-4">
-              <div className="inline-flex items-center gap-2 text-xs font-semibold text-blue-700 dark:text-blue-400">
+              <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#D4AF37]">
                 <QrCode className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>منصة الكروت الذكية متعددة الخدمات</span>
               </div>
 
-              <h1 className="text-3xl font-bold tracking-tight text-slate-900 sm:text-4xl lg:text-5xl dark:text-slate-100">
+              <h1 className="text-3xl font-extrabold tracking-tight text-[#F3D578] sm:text-4xl lg:text-5xl">
                 أدر جميع كروت QR الخاصة بك من حساب واحد موحد
               </h1>
 
-              <p className="max-w-xl text-base leading-relaxed text-slate-600 dark:text-slate-400">
-                تمنحك منصة <strong className="font-semibold text-slate-900 dark:text-slate-100">QR Cod</strong>{' '}
+              <p className="max-w-xl text-base leading-relaxed text-[#C8C0AA]">
+                تمنحك منصة <strong className="font-bold text-[#F3D578]">QR Cod</strong>{' '}
                 التحكم الكامل في كروتك المطبوعة بمختلف أنواعها. يحمل كل كارت هوية QR مستقلة وبيانات
                 وإعدادات خاصة به، مع إمكانية التفعيل أو الإهداء لمستخدم آخر في أي وقت.
               </p>
             </div>
 
-            <div className="grid gap-3 border-t border-slate-200 pt-5 sm:grid-cols-2 dark:border-slate-800">
+            <div className="grid gap-3 border-t border-[#D4AF37]/20 pt-5 sm:grid-cols-2">
               <div className="flex items-start gap-3">
-                <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-blue-700 dark:text-blue-400" aria-hidden="true" />
+                <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-[#D4AF37]" aria-hidden="true" />
                 <div className="space-y-0.5">
-                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  <p className="text-sm font-bold text-[#F5F0E1]">
                     هوية مستقلة لكل كارت
                   </p>
-                  <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                  <p className="text-xs leading-relaxed text-[#A69E88]">
                     مسح الكارت المطبوع يفتح صفحة الخدمة العامة مباشرة دون الحاجة لتطبيق أو تسجيل دخول.
                   </p>
                 </div>
               </div>
 
               <div className="flex items-start gap-3">
-                <Gift className="mt-0.5 h-5 w-5 shrink-0 text-blue-700 dark:text-blue-400" aria-hidden="true" />
+                <Gift className="mt-0.5 h-5 w-5 shrink-0 text-[#D4AF37]" aria-hidden="true" />
                 <div className="space-y-0.5">
-                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  <p className="text-sm font-bold text-[#F5F0E1]">
                     شراء وإهداء بمرونة تامة
                   </p>
-                  <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                  <p className="text-xs leading-relaxed text-[#A69E88]">
                     اقتناء الكارت لا يعني تفعيله تلقائيًا؛ يمكن إهداؤه ليقوم المستلم بتفعيله على حسابه.
                   </p>
                 </div>
@@ -113,19 +113,19 @@ export const WelcomePage: React.FC<WelcomePageProps> = ({
 
           {/* Supported Services Overview Panel */}
           <SurfaceCard padding="md" className="flex flex-col justify-between space-y-5 lg:col-span-5">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-4 dark:border-slate-800">
+            <div className="flex items-center justify-between border-b border-[#D4AF37]/15 pb-4">
               <div className="space-y-0.5">
-                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                <h2 className="text-base font-bold text-[#F3D578]">
                   الخدمات المدعومة في المنصة
                 </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
+                <p className="text-xs text-[#A69E88]">
                   بنية قابلة للتوسع دون قيود على عدد الكروت
                 </p>
               </div>
               <QrCodMark className="h-8 w-8" />
             </div>
 
-            <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+            <ul className="divide-y divide-[#D4AF37]/15">
               {catalog.map((service) => (
                 <li key={service.typeId} className="flex items-center gap-3.5 py-3 first:pt-0 last:pb-0">
                   <div
@@ -138,10 +138,10 @@ export const WelcomePage: React.FC<WelcomePageProps> = ({
                     <CardTypeIcon iconName={service.iconName} className="h-4 w-4" />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    <p className="text-sm font-bold text-[#F5F0E1]">
                       {service.titleAr}
                     </p>
-                    <p className="truncate text-xs text-slate-500 dark:text-slate-400">
+                    <p className="truncate text-xs text-[#A69E88]">
                       {service.categoryLabelAr}
                     </p>
                   </div>
@@ -149,7 +149,7 @@ export const WelcomePage: React.FC<WelcomePageProps> = ({
               ))}
             </ul>
 
-            <p className="border-t border-slate-100 pt-3 text-xs leading-relaxed text-slate-500 dark:border-slate-800 dark:text-slate-400">
+            <p className="border-t border-[#D4AF37]/15 pt-3 text-xs leading-relaxed text-[#A69E88]">
               {isSupabaseConfigured
                 ? 'خدمة المصادقة مهيأة للاتصال. يمكنك تسجيل الدخول أو استكشاف وضع المعاينة المنفصل.'
                 : 'بيئة المعاينة التجريبية متاحة بشكل منفصل تمامًا عن حسابات المستخدمين الحقيقية.'}

@@ -31,7 +31,7 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({ currentRoute, onNavi
   return (
     <nav
       aria-label="التنقل الرئيسي"
-      className="fixed right-0 bottom-0 left-0 z-40 border-t border-slate-200 bg-white/95 pb-safe backdrop-blur-md lg:hidden dark:border-slate-800 dark:bg-slate-900/95"
+      className="fixed right-0 bottom-0 left-0 z-40 border-t border-[#D4AF37]/25 bg-[#09090B]/95 pb-safe backdrop-blur-md lg:hidden"
     >
       <div className="mx-auto grid h-16 max-w-md grid-cols-4 items-center px-2">
         {bottomItems.map((item) => {
@@ -49,12 +49,12 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({ currentRoute, onNavi
               className={cn(
                 'flex min-h-[44px] flex-col items-center justify-center gap-1 rounded-xl px-1 py-1.5 transition-colors cursor-pointer',
                 isActive
-                  ? 'text-blue-700 dark:text-blue-400'
-                  : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                  ? 'text-[#F3D578]'
+                  : 'text-[#A69E88] hover:text-[#E5C76B]'
               )}
             >
               <NavIcon iconKey={item.iconKey} active={isActive} />
-              <span className="text-[11px] font-medium whitespace-nowrap">{item.labelAr}</span>
+              <span className="text-[11px] font-bold whitespace-nowrap">{item.labelAr}</span>
             </button>
           );
         })}
