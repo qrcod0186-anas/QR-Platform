@@ -65,7 +65,8 @@ test('1 & 2 & 3: Short display code SQL enforces format, uniqueness, collision r
 
   // Collision retry on both backfill and trigger
   assert.match(sql, /WHEN\s+unique_violation\s+THEN/i);
-  assert.match(sql, /FOR\s+v_attempt\s+IN\s+1\.\.16\s+LOOP/i);
+  assert.match(sql, /v_max_attempts\s+constant\s+integer\s*:=\s*16/i);
+  assert.match(sql, /FOR\s+v_attempt\s+IN\s+1\.\.v_max_attempts\s+LOOP/i);
 
   // Backfill strictly populates NULL values only (never overwrites existing display_code)
   assert.match(sql, /WHERE\s+id\s*=\s*v_row\.id\s+AND\s+display_code\s+IS\s+NULL/i);
@@ -378,4 +379,238 @@ test('11 & 12: Companion display-code RPC restricts access strictly to active ca
   const resDenied = await executeFetchCarAlertVisitorDisplayCode(deniedClient, 'foreign-alert');
   assert.equal(resDenied.ok, false);
   assert.equal(resDenied.errorCode, 'RPC_INVALID_RESPONSE');
+});
+
+test('13: Concurrency-safe display_code SQL uses non-blocking advisory lock, scopes unique_violation strictly to display_code constraint, and locks down helper privileges', () => {
+  const sql = stripSqlComments(fs.readFileSync(SHORT_CODE_MIGRATION_PATH, 'utf8'));
+
+  // Non-blocking candidate-scoped transaction lock (fully schema-qualified under empty search_path)
+  assert.match(
+    sql,
+    /pg_catalog\.pg_try_advisory_xact_lock\(\s*pg_catalog\.hashtextextended\('qreza:car_visitor_display_code:'\s*\|\|\s*v_candidate,\s*0\)\s*\)/i
+  );
+
+  // Backfill inspects GET STACKED DIAGNOSTICS and retries ONLY on public.car_visitor_devices.car_visitor_devices_display_code_key
+  assert.match(sql, /GET\s+STACKED\s+DIAGNOSTICS/i);
+  assert.match(sql, /v_constraint_name\s*=\s*CONSTRAINT_NAME/i);
+  assert.match(sql, /v_table_name\s*=\s*TABLE_NAME/i);
+  assert.match(sql, /v_schema_name\s*=\s*SCHEMA_NAME/i);
+  assert.match(sql, /v_schema_name\s*=\s*'public'/i);
+  assert.match(sql, /v_table_name\s*=\s*'car_visitor_devices'/i);
+  assert.match(sql, /v_constraint_name\s*=\s*'car_visitor_devices_display_code_key'/i);
+
+  // Unrelated unique_violation exceptions are explicitly re-raised (never swallowed)
+  assert.match(sql, /RAISE;/);
+
+  // Exhaustion raises clear error tagged with SQLSTATE 23505 and display_code constraint
+  assert.match(
+    sql,
+    /USING\s+ERRCODE\s*=\s*'23505',\s*CONSTRAINT\s*=\s*'car_visitor_devices_display_code_key'/i
+  );
+
+  // Trigger delegates to private.pick_unique_car_visitor_display_code()
+  assert.match(
+    sql,
+    /CREATE\s+OR\s+REPLACE\s+FUNCTION\s+private\.pick_unique_car_visitor_display_code\(\)/i
+  );
+  assert.match(
+    sql,
+    /NEW\.display_code\s*:=\s*private\.pick_unique_car_visitor_display_code\(\)/i
+  );
+
+  // New helper is strictly revoked from PUBLIC, anon, and authenticated
+  assert.match(
+    sql,
+    /REVOKE\s+ALL\s+ON\s+FUNCTION\s+private\.pick_unique_car_visitor_display_code\(\)\s+FROM\s+PUBLIC/i
+  );
+  assert.match(
+    sql,
+    /REVOKE\s+EXECUTE\s+ON\s+FUNCTION\s+private\.pick_unique_car_visitor_display_code\(\)\s+FROM\s+anon/i
+  );
+  assert.match(
+    sql,
+    /REVOKE\s+EXECUTE\s+ON\s+FUNCTION\s+private\.pick_unique_car_visitor_display_code\(\)\s+FROM\s+authenticated/i
+  );
+
+  // Post-checks cover all 3 private helpers
+  assert.match(
+    sql,
+    /has_function_privilege\('authenticated',\s*'private\.pick_unique_car_visitor_display_code\(\)',\s*'EXECUTE'\)/i
+  );
+  assert.match(
+    sql,
+    /has_function_privilege\('authenticated',\s*'private\.enforce_car_visitor_display_code\(\)',\s*'EXECUTE'\)/i
+  );
+});
+
+test('14 (Pure-logic simulation): Retries on display_code collision/lock, exhausts clearly at 16 attempts, re-raises unrelated constraint errors, and never alters existing codes', () => {
+  // Note: Simulates PL/pgSQL control flow only; real multi-session PostgreSQL
+  // concurrency cannot execute in this offline Node test runner.
+  const MAX_ATTEMPTS = 16;
+
+  interface PgLikeError {
+    code: string;
+    schema?: string;
+    table?: string;
+    constraint?: string;
+    message: string;
+  }
+
+  function runBackfillUpdateForRow(params: {
+    row: { id: string; displayCode: string | null; visitorCode: string };
+    candidates: string[];
+    lockedCandidates: Set<string>;
+    existingCodes: Set<string>;
+    injectedErrorOnAttempt?: (attempt: number, candidate: string) => PgLikeError | null;
+  }): { attemptsUsed: number; assigned: string | null } {
+    if (params.row.displayCode !== null) {
+      return { attemptsUsed: 0, assigned: params.row.displayCode };
+    }
+
+    let attemptsUsed = 0;
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+      attemptsUsed = attempt;
+      const candidate = params.candidates[attempt - 1];
+      if (!candidate) {
+        throw new Error('Test candidate queue exhausted');
+      }
+
+      if (params.lockedCandidates.has(candidate)) {
+        continue;
+      }
+
+      try {
+        const injected = params.injectedErrorOnAttempt?.(attempt, candidate) ?? null;
+        if (injected) {
+          throw injected;
+        }
+        if (params.existingCodes.has(candidate)) {
+          throw {
+            code: '23505',
+            schema: 'public',
+            table: 'car_visitor_devices',
+            constraint: 'car_visitor_devices_display_code_key',
+            message: 'duplicate key value violates unique constraint "car_visitor_devices_display_code_key"',
+          } satisfies PgLikeError;
+        }
+
+        params.row.displayCode = candidate;
+        params.existingCodes.add(candidate);
+        return { attemptsUsed, assigned: candidate };
+      } catch (err) {
+        const pgErr = err as PgLikeError;
+        const isDisplayCodeCollision =
+          pgErr.code === '23505' &&
+          pgErr.schema === 'public' &&
+          pgErr.table === 'car_visitor_devices' &&
+          pgErr.constraint === 'car_visitor_devices_display_code_key';
+
+        if (isDisplayCodeCollision) {
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    throw {
+      code: '23505',
+      schema: 'public',
+      table: 'car_visitor_devices',
+      constraint: 'car_visitor_devices_display_code_key',
+      message: `Backfill failed: could not assign a unique display_code for visitor_device id ${params.row.id} after ${MAX_ATTEMPTS} attempts.`,
+    } satisfies PgLikeError;
+  }
+
+  // Case A: Retries past locked candidate + colliding code, succeeds on attempt 3
+  const rowA = { id: 'r-1', displayCode: null as string | null, visitorCode: 'QZ-OLD-0001' };
+  const resultA = runBackfillUpdateForRow({
+    row: rowA,
+    candidates: ['QZ-LOCK-2222', 'QZ-COLL-3333', 'QZ-FREE-4444'],
+    lockedCandidates: new Set(['QZ-LOCK-2222']),
+    existingCodes: new Set(['QZ-COLL-3333']),
+  });
+  assert.equal(resultA.attemptsUsed, 3);
+  assert.equal(resultA.assigned, 'QZ-FREE-4444');
+  assert.equal(rowA.visitorCode, 'QZ-OLD-0001');
+
+  // Case B: Exhausts 16 attempts and throws explicit 23505 error without partial mutation
+  const rowB = { id: 'r-2', displayCode: null as string | null, visitorCode: 'QZ-OLD-0002' };
+  assert.throws(
+    () =>
+      runBackfillUpdateForRow({
+        row: rowB,
+        candidates: Array.from({ length: 16 }, () => 'QZ-SAME-9999'),
+        lockedCandidates: new Set(),
+        existingCodes: new Set(['QZ-SAME-9999']),
+      }),
+    (err: unknown) => {
+      const e = err as PgLikeError;
+      return (
+        e.code === '23505' &&
+        e.constraint === 'car_visitor_devices_display_code_key' &&
+        e.message.includes('after 16 attempts')
+      );
+    }
+  );
+  assert.equal(rowB.displayCode, null);
+
+  // Case C: Unrelated unique constraint violation is NOT swallowed (aborts on attempt 1)
+  const rowC = { id: 'r-3', displayCode: null as string | null, visitorCode: 'QZ-OLD-0003' };
+  let callsC = 0;
+  assert.throws(
+    () =>
+      runBackfillUpdateForRow({
+        row: rowC,
+        candidates: ['QZ-GOOD-5555', 'QZ-GOOD-6666'],
+        lockedCandidates: new Set(),
+        existingCodes: new Set(),
+        injectedErrorOnAttempt: () => {
+          callsC += 1;
+          return {
+            code: '23505',
+            schema: 'public',
+            table: 'car_visitor_devices',
+            constraint: 'car_visitor_devices_visitor_key_hash_key',
+            message: 'duplicate visitor_key_hash',
+          };
+        },
+      }),
+    (err: unknown) =>
+      (err as PgLikeError).constraint === 'car_visitor_devices_visitor_key_hash_key'
+  );
+  assert.equal(callsC, 1);
+  assert.equal(rowC.displayCode, null);
+
+  // Case D: Unrelated non-23505 DB error is NOT swallowed
+  const rowD = { id: 'r-4', displayCode: null as string | null, visitorCode: 'QZ-OLD-0004' };
+  assert.throws(
+    () =>
+      runBackfillUpdateForRow({
+        row: rowD,
+        candidates: ['QZ-GOOD-7777'],
+        lockedCandidates: new Set(),
+        existingCodes: new Set(),
+        injectedErrorOnAttempt: () => ({
+          code: '23514',
+          schema: 'public',
+          table: 'car_visitor_devices',
+          constraint: 'some_other_check',
+          message: 'check constraint failed',
+        }),
+      }),
+    (err: unknown) => (err as PgLikeError).code === '23514'
+  );
+  assert.equal(rowD.displayCode, null);
+
+  // Case E: Existing display_code is never altered
+  const rowE = { id: 'r-5', displayCode: 'QZ-KEEP-8888', visitorCode: 'QZ-OLD-0005' };
+  const resultE = runBackfillUpdateForRow({
+    row: rowE,
+    candidates: ['QZ-DIFF-9999'],
+    lockedCandidates: new Set(),
+    existingCodes: new Set(['QZ-KEEP-8888']),
+  });
+  assert.equal(resultE.attemptsUsed, 0);
+  assert.equal(resultE.assigned, 'QZ-KEEP-8888');
+  assert.equal(rowE.visitorCode, 'QZ-OLD-0005');
 });

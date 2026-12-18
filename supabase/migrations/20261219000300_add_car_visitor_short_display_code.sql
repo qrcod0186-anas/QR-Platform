@@ -183,13 +183,18 @@ BEGIN
   END IF;
 END $$;
 
--- 5. Safe backfill: assigns codes ONLY where display_code IS NULL, with collision retry
+-- 5. Safe backfill: assigns codes ONLY where display_code IS NULL, with
+--    non-blocking candidate lock + constraint-scoped unique_violation retry
 DO $$
 DECLARE
   v_row record;
+  v_max_attempts constant integer := 16;
   v_attempt integer;
   v_candidate text;
   v_updated boolean;
+  v_constraint_name text;
+  v_table_name text;
+  v_schema_name text;
 BEGIN
   FOR v_row IN
     SELECT id
@@ -198,25 +203,50 @@ BEGIN
     ORDER BY id
   LOOP
     v_updated := false;
-    FOR v_attempt IN 1..16 LOOP
+    FOR v_attempt IN 1..v_max_attempts LOOP
       v_candidate := private.generate_car_visitor_display_code();
+
+      -- Skip immediately if another uncommitted transaction holds this candidate
+      IF NOT pg_catalog.pg_try_advisory_xact_lock(
+        pg_catalog.hashtextextended('qreza:car_visitor_display_code:' || v_candidate, 0)
+      ) THEN
+        CONTINUE;
+      END IF;
+
+      -- Subtransaction (savepoint): rolls back ONLY this failed UPDATE on collision
       BEGIN
         UPDATE public.car_visitor_devices
         SET display_code = v_candidate
         WHERE id = v_row.id
           AND display_code IS NULL;
 
+        -- If FOUND is false, another transaction already assigned a code; never overwrite
         v_updated := true;
         EXIT;
       EXCEPTION
         WHEN unique_violation THEN
-          -- Extremely rare collision; retry with a fresh CSPRNG candidate
-          NULL;
+          GET STACKED DIAGNOSTICS
+            v_constraint_name = CONSTRAINT_NAME,
+            v_table_name = TABLE_NAME,
+            v_schema_name = SCHEMA_NAME;
+
+          -- Retry ONLY on the display_code UNIQUE constraint; re-raise everything else
+          IF v_schema_name = 'public'
+             AND v_table_name = 'car_visitor_devices'
+             AND v_constraint_name = 'car_visitor_devices_display_code_key' THEN
+            CONTINUE;
+          END IF;
+
+          RAISE;
       END;
     END LOOP;
 
     IF NOT v_updated THEN
-      RAISE EXCEPTION 'Backfill failed: could not assign a unique display_code for visitor_device id % after 16 attempts.', v_row.id;
+      RAISE EXCEPTION 'Backfill failed: could not assign a unique display_code for visitor_device id % after % attempts.', v_row.id, v_max_attempts
+        USING ERRCODE = '23505',
+              CONSTRAINT = 'car_visitor_devices_display_code_key',
+              TABLE = 'car_visitor_devices',
+              SCHEMA = 'public';
     END IF;
   END LOOP;
 END $$;
@@ -225,32 +255,70 @@ END $$;
 ALTER TABLE public.car_visitor_devices
   ALTER COLUMN display_code SET NOT NULL;
 
--- 7. Trigger: auto-generate on INSERT and enforce immutability on UPDATE
+-- 7. Concurrency-safe candidate picker + trigger (auto-generate on INSERT, immutable on UPDATE)
+--    Note on PostgreSQL trigger execution model:
+--    A BEFORE INSERT trigger cannot catch a 23505 thrown by the outer INSERT's
+--    UNIQUE index check (that happens after the trigger returns). To close the
+--    TOCTOU race under READ COMMITTED with zero table locking and zero deadlock
+--    risk, this helper acquires a non-blocking candidate-scoped transaction lock
+--    (`pg_try_advisory_xact_lock`) before checking `NOT EXISTS`. If a concurrent
+--    uncommitted transaction already picked the exact same candidate, this helper
+--    immediately skips and draws a fresh CSPRNG candidate.
+--    Callers running under REPEATABLE READ / SERIALIZABLE should still retry the
+--    statement ONLY when SQLSTATE = '23505' and CONSTRAINT = 'car_visitor_devices_display_code_key'.
+CREATE OR REPLACE FUNCTION private.pick_unique_car_visitor_display_code()
+RETURNS text
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_max_attempts constant integer := 16;
+  v_attempt integer;
+  v_candidate text;
+BEGIN
+  FOR v_attempt IN 1..v_max_attempts LOOP
+    v_candidate := private.generate_car_visitor_display_code();
+
+    IF NOT pg_catalog.pg_try_advisory_xact_lock(
+      pg_catalog.hashtextextended('qreza:car_visitor_display_code:' || v_candidate, 0)
+    ) THEN
+      CONTINUE;
+    END IF;
+
+    IF NOT EXISTS (
+      SELECT 1
+      FROM public.car_visitor_devices AS d
+      WHERE d.display_code = v_candidate
+    ) THEN
+      RETURN v_candidate;
+    END IF;
+  END LOOP;
+
+  RAISE EXCEPTION 'Could not generate a unique car visitor display_code after % attempts.', v_max_attempts
+    USING ERRCODE = '23505',
+          CONSTRAINT = 'car_visitor_devices_display_code_key',
+          TABLE = 'car_visitor_devices',
+          SCHEMA = 'public';
+END;
+$$;
+
+REVOKE ALL ON FUNCTION private.pick_unique_car_visitor_display_code() FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION private.pick_unique_car_visitor_display_code() FROM anon;
+REVOKE EXECUTE ON FUNCTION private.pick_unique_car_visitor_display_code() FROM authenticated;
+
 CREATE OR REPLACE FUNCTION private.enforce_car_visitor_display_code()
 RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
 AS $$
-DECLARE
-  v_attempt integer;
-  v_candidate text;
 BEGIN
   IF TG_OP = 'INSERT' THEN
     IF NEW.display_code IS NULL OR btrim(NEW.display_code) = '' THEN
-      FOR v_attempt IN 1..16 LOOP
-        v_candidate := private.generate_car_visitor_display_code();
-        IF NOT EXISTS (
-          SELECT 1
-          FROM public.car_visitor_devices AS d
-          WHERE d.display_code = v_candidate
-        ) THEN
-          NEW.display_code := v_candidate;
-          RETURN NEW;
-        END IF;
-      END LOOP;
-
-      RAISE EXCEPTION 'Could not generate a unique car visitor display_code after 16 attempts.';
+      NEW.display_code := private.pick_unique_car_visitor_display_code();
+      RETURN NEW;
     END IF;
 
     -- Keep explicit valid value; UNIQUE + CHECK constraints enforce validity and uniqueness
@@ -264,19 +332,8 @@ BEGIN
     END IF;
 
     IF NEW.display_code IS NULL OR btrim(NEW.display_code) = '' THEN
-      FOR v_attempt IN 1..16 LOOP
-        v_candidate := private.generate_car_visitor_display_code();
-        IF NOT EXISTS (
-          SELECT 1
-          FROM public.car_visitor_devices AS d
-          WHERE d.display_code = v_candidate
-        ) THEN
-          NEW.display_code := v_candidate;
-          RETURN NEW;
-        END IF;
-      END LOOP;
-
-      RAISE EXCEPTION 'Could not generate a unique car visitor display_code after 16 attempts.';
+      NEW.display_code := private.pick_unique_car_visitor_display_code();
+      RETURN NEW;
     END IF;
   END IF;
 
@@ -403,8 +460,12 @@ BEGIN
 
   -- Confirm internal private helpers are NOT callable by anon or authenticated
   IF has_function_privilege('anon', 'private.generate_car_visitor_display_code()', 'EXECUTE')
-     OR has_function_privilege('authenticated', 'private.generate_car_visitor_display_code()', 'EXECUTE') THEN
-    RAISE EXCEPTION 'Post-check failed: internal generator must not be executable by anon or authenticated.';
+     OR has_function_privilege('authenticated', 'private.generate_car_visitor_display_code()', 'EXECUTE')
+     OR has_function_privilege('anon', 'private.pick_unique_car_visitor_display_code()', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'private.pick_unique_car_visitor_display_code()', 'EXECUTE')
+     OR has_function_privilege('anon', 'private.enforce_car_visitor_display_code()', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'private.enforce_car_visitor_display_code()', 'EXECUTE') THEN
+    RAISE EXCEPTION 'Post-check failed: internal display_code helpers must not be executable by anon or authenticated.';
   END IF;
 END $$;
 
@@ -425,6 +486,7 @@ COMMIT;
 --   DROP FUNCTION IF EXISTS public.get_car_alert_visitor_display_code(uuid);
 --   DROP TRIGGER IF EXISTS trg_car_visitor_display_code ON public.car_visitor_devices;
 --   DROP FUNCTION IF EXISTS private.enforce_car_visitor_display_code();
+--   DROP FUNCTION IF EXISTS private.pick_unique_car_visitor_display_code();
 --   DROP FUNCTION IF EXISTS private.generate_car_visitor_display_code();
 --   ALTER TABLE public.car_visitor_devices DROP COLUMN IF EXISTS display_code;
 --   COMMIT;
