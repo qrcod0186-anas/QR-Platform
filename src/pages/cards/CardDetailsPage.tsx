@@ -1,29 +1,58 @@
 import React, { useState } from 'react';
-import { Check, Copy, Gift, QrCode, Shield } from 'lucide-react';
+import {
+  Ban,
+  Check,
+  Copy,
+  Edit3,
+  PauseCircle,
+  PlayCircle,
+  QrCode,
+  Shield,
+  ShieldAlert,
+  UserMinus,
+} from 'lucide-react';
+import { CarVehicleProfileForm } from '../../components/cards/CarVehicleProfileForm';
 import { CardTypeIcon } from '../../components/cards/CardTypeIcon';
 import { AlertBanner } from '../../components/ui/AlertBanner';
 import { Button } from '../../components/ui/Button';
 import { ModalSheet } from '../../components/ui/ModalSheet';
 import { EmptyState } from '../../components/ui/StateViews';
 import { SurfaceCard } from '../../components/ui/SurfaceCard';
+import { TextInput } from '../../components/ui/TextInput';
 import { ToggleSwitch } from '../../components/ui/ToggleSwitch';
 import { cardServiceRegistry } from '../../services/cards/cardServiceRegistry';
-import type { QrCard } from '../../types/card.types';
+import { databaseService } from '../../services/database/databaseService';
+import type { CarVehicleProfileInput, QrCard } from '../../types/card.types';
 import type { AppRoute } from '../../types/navigation.types';
 import { cn } from '../../utils/cn';
-import { formatArabicDate, getCardStatusMeta } from '../../utils/formatters';
+import {
+  formatArabicDate,
+  getCardStatusMeta,
+  resolveEffectiveCardStatus,
+} from '../../utils/formatters';
 
 interface CardDetailsPageProps {
   card: QrCard | undefined;
   onNavigate: (route: AppRoute) => void;
+  onCardsChanged: () => Promise<boolean>;
 }
 
 export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
   card,
   onNavigate,
+  onCardsChanged,
 }) => {
   const [copiedSerial, setCopiedSerial] = useState(false);
-  const [isGiftModalOpen, setIsGiftModalOpen] = useState(false);
+  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+  const [isDeactivateModalOpen, setIsDeactivateModalOpen] = useState(false);
+  const [isRelinquishModalOpen, setIsRelinquishModalOpen] = useState(false);
+  const [relinquishConfirmText, setRelinquishConfirmText] = useState('');
+  const [isBusy, setIsBusy] = useState(false);
+  const [actionFeedback, setActionFeedback] = useState<{
+    type: 'success' | 'error' | 'warning';
+    title: string;
+    message: string;
+  } | null>(null);
 
   if (!card) {
     return (
@@ -38,7 +67,8 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
 
   const serviceDef = cardServiceRegistry.getByType(card.type);
   const serviceTitle = card.serviceNameAr ?? serviceDef.titleAr;
-  const statusMeta = getCardStatusMeta(card.status);
+  const effectiveStatus = resolveEffectiveCardStatus(card);
+  const statusMeta = getCardStatusMeta(effectiveStatus, card.pauseReason);
   const isVehicleCard = card.type === 'vehicle' || card.serviceCode === 'car';
   const vehicleProfile = card.vehicleProfile ?? null;
 
@@ -52,8 +82,140 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
     }
   };
 
+  const handleSaveCarProfile = async (input: CarVehicleProfileInput) => {
+    if (isBusy) return;
+    setIsBusy(true);
+    setActionFeedback(null);
+    try {
+      const result = await databaseService.updateCarVehicleProfile(card.id, input);
+      if (result.ok) {
+        await onCardsChanged();
+        setIsEditModalOpen(false);
+        setActionFeedback({
+          type: 'success',
+          title: 'تم تحديث بيانات الكارت',
+          message: result.message,
+        });
+      } else {
+        setActionFeedback({
+          type: result.errorCode === 'MIGRATION_REQUIRED' ? 'warning' : 'error',
+          title: 'تعذر حفظ التعديلات',
+          message: result.message,
+        });
+      }
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handlePauseOrResume = async (mode: 'pause' | 'resume') => {
+    if (isBusy) return;
+    setIsBusy(true);
+    setActionFeedback(null);
+    try {
+      const result =
+        mode === 'pause'
+          ? await databaseService.pauseOwnedCard(card.id)
+          : await databaseService.resumeOwnedCard(card.id);
+      if (result.ok) {
+        await onCardsChanged();
+        setActionFeedback({
+          type: 'success',
+          title: mode === 'pause' ? 'تم إيقاف الكارت مؤقتًا' : 'تمت إعادة تنشيط الكارت',
+          message: result.message,
+        });
+      } else {
+        setActionFeedback({
+          type: result.errorCode === 'MIGRATION_REQUIRED' ? 'warning' : 'error',
+          title: mode === 'pause' ? 'تعذر إيقاف الكارت' : 'تعذر إعادة التنشيط',
+          message: result.message,
+        });
+      }
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleConfirmDeactivate = async () => {
+    if (isBusy) return;
+    setIsBusy(true);
+    setActionFeedback(null);
+    try {
+      const result = await databaseService.deactivateOwnedCard(card.id);
+      setIsDeactivateModalOpen(false);
+      if (result.ok) {
+        await onCardsChanged();
+        setActionFeedback({
+          type: 'success',
+          title: 'تم إلغاء تفعيل الكارت',
+          message: result.message,
+        });
+      } else {
+        setActionFeedback({
+          type: result.errorCode === 'MIGRATION_REQUIRED' ? 'warning' : 'error',
+          title: 'تعذر إلغاء تفعيل الكارت',
+          message: result.message,
+        });
+      }
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleConfirmRelinquish = async () => {
+    if (isBusy || relinquishConfirmText.trim() !== 'تنازل') return;
+    setIsBusy(true);
+    setActionFeedback(null);
+    try {
+      const result = await databaseService.relinquishOwnedCard(card.id);
+      setIsRelinquishModalOpen(false);
+      setRelinquishConfirmText('');
+      if (result.ok) {
+        await onCardsChanged();
+        onNavigate('my_cards');
+      } else {
+        setActionFeedback({
+          type: result.errorCode === 'MIGRATION_REQUIRED' ? 'warning' : 'error',
+          title: 'تعذر التنازل عن الكارت',
+          message: result.message,
+        });
+      }
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
+      {actionFeedback && (
+        <AlertBanner
+          variant={actionFeedback.type}
+          title={actionFeedback.title}
+          message={actionFeedback.message}
+        />
+      )}
+
+      {statusMeta.isAdminLocked && (
+        <AlertBanner
+          variant="error"
+          title="هذا الكارت موقوف إداريًا"
+          message={statusMeta.descriptionAr}
+        />
+      )}
+
+      {effectiveStatus === 'deactivated' && (
+        <AlertBanner
+          variant="warning"
+          title="تم إلغاء تفعيل هذا الكارت"
+          message="الكارت ما زال محفوظًا ضمن ملكيتك، وصفحته العامة متوقفة. يمكنك إعادة تفعيله لاحقًا من صفحة إضافة كارت بإدخال بيانات خدمة جديدة."
+          action={
+            <Button size="md" onClick={() => onNavigate('add_card')}>
+              إعادة تفعيل الكارت
+            </Button>
+          }
+        />
+      )}
+
       {/* Primary Card Identity Header */}
       <SurfaceCard padding="lg" className="space-y-5">
         <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
@@ -79,20 +241,42 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
               <h2 className="text-xl font-extrabold text-[#F3D578] sm:text-2xl">
                 {card.title}
               </h2>
-              <p className="text-sm text-[#C8C0AA]">
-                {statusMeta.descriptionAr}
-              </p>
+              <p className="text-sm text-[#C8C0AA]">{statusMeta.descriptionAr}</p>
             </div>
           </div>
 
-          <div className="flex flex-wrap gap-2.5">
-            <Button
-              variant="secondary"
-              onClick={() => setIsGiftModalOpen(true)}
-              leadingIcon={<Gift className="h-4 w-4" aria-hidden="true" />}
-            >
-              إهداء الكارت
-            </Button>
+          <div className="flex flex-wrap gap-2">
+            {statusMeta.canUserEdit && isVehicleCard && (
+              <Button
+                variant="outline"
+                onClick={() => setIsEditModalOpen(true)}
+                disabled={isBusy}
+                leadingIcon={<Edit3 className="h-4 w-4" aria-hidden="true" />}
+              >
+                تعديل بيانات الكارت
+              </Button>
+            )}
+
+            {statusMeta.canUserPause && (
+              <Button
+                variant="secondary"
+                onClick={() => void handlePauseOrResume('pause')}
+                isLoading={isBusy}
+                leadingIcon={<PauseCircle className="h-4 w-4" aria-hidden="true" />}
+              >
+                إيقاف الكارت مؤقتًا
+              </Button>
+            )}
+
+            {statusMeta.canUserResume && !statusMeta.isAdminLocked && (
+              <Button
+                onClick={() => void handlePauseOrResume('resume')}
+                isLoading={isBusy}
+                leadingIcon={<PlayCircle className="h-4 w-4" aria-hidden="true" />}
+              >
+                إعادة تنشيط
+              </Button>
+            )}
           </div>
         </div>
 
@@ -146,11 +330,22 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
       <div className="grid gap-6 lg:grid-cols-12">
         {/* Service-Specific Data Section */}
         <SurfaceCard padding="md" className="space-y-4 lg:col-span-6">
-          <div className="flex items-center gap-2.5 border-b border-[#D4AF37]/15 pb-3">
-            <QrCode className="h-5 w-5 text-[#D4AF37]" aria-hidden="true" />
-            <h3 className="text-base font-bold text-[#F3D578]">
-              بيانات الخدمة ({serviceTitle})
-            </h3>
+          <div className="flex items-center justify-between border-b border-[#D4AF37]/15 pb-3">
+            <div className="flex items-center gap-2.5">
+              <QrCode className="h-5 w-5 text-[#D4AF37]" aria-hidden="true" />
+              <h3 className="text-base font-bold text-[#F3D578]">
+                بيانات الخدمة ({serviceTitle})
+              </h3>
+            </div>
+            {statusMeta.canUserEdit && isVehicleCard && (
+              <button
+                type="button"
+                onClick={() => setIsEditModalOpen(true)}
+                className="text-xs font-bold text-[#E5C76B] hover:text-[#F3D578] hover:underline cursor-pointer"
+              >
+                تعديل
+              </button>
+            )}
           </div>
 
           {vehicleProfile ? (
@@ -177,26 +372,14 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
           ) : isVehicleCard ? (
             <AlertBanner
               variant="info"
-              title="ملف المركبة غير مضاف بعد"
-              message="هذا الكارت مفعّل على حسابك، ولم تُسجل له بيانات مركبة في ملف السيارة حتى الآن."
+              title="ملف المركبة غير مضاف حاليًا"
+              message="لم تُسجل بيانات مركبة نشطة لهذا الكارت حاليًا."
             />
           ) : (
-            <>
-              <p className="text-sm leading-relaxed text-[#C8C0AA]">
-                {serviceDef.shortDescriptionAr}
-              </p>
-              <AlertBanner
-                variant="info"
-                title="نموذج بيانات الخدمة قيد الاعتماد المستقل"
-                message={serviceDef.futureSchemaNoteAr}
-              />
-            </>
+            <p className="text-sm leading-relaxed text-[#C8C0AA]">
+              {serviceDef.shortDescriptionAr}
+            </p>
           )}
-
-          <p className="text-xs leading-relaxed text-[#A69E88]">
-            ملاحظة معمارية: الكارت المطبوع يرتبط بهويته المستقلة ولا يُستبدل برابط ثابت قابل
-            للمشاركة، وتُدار صفحة العرض العامة عند المسح في واجهة ويب مستقلة.
-          </p>
         </SurfaceCard>
 
         {/* Independent Card Settings / Vehicle Visibility Flags */}
@@ -255,54 +438,175 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
                 onChange={() => {}}
                 disabled
               />
-
               <ToggleSwitch
                 label="تأكيد المسح قبل عرض وسائل التواصل"
-                description="إضافة خطوة تحقق بسيطة في صفحة الخدمة العامة لحماية الخصوصية."
+                description="خطوة تحقق لحماية الخصوصية في صفحة الزائر."
                 checked={card.settings.requireScannerConfirmation}
-                onChange={() => {}}
-                disabled
-              />
-
-              <ToggleSwitch
-                label="تنبيهات المسح الفورية"
-                description="إرسال إشعار لحسابك عند مسح هذا الكارت (عند ربط الإشعارات)."
-                checked={card.settings.notifyOnScan}
                 onChange={() => {}}
                 disabled
               />
             </div>
           )}
-
-          <p className="pt-2 text-xs text-[#A69E88]">
-            حفظ تعديلات بيانات الكارت وإعدادات الظهور على الخادم سيتم في المرحلة المخصصة لتعديل بيانات الخدمة.
-          </p>
         </SurfaceCard>
       </div>
 
-      {/* Gift Card Modal Sheet */}
+      {/* Card Lifecycle Danger / Ownership Actions */}
+      {(statusMeta.canUserDeactivate || statusMeta.canUserRelinquish) && (
+        <SurfaceCard padding="md" className="space-y-4 border-rose-500/25">
+          <div className="flex items-center gap-2 border-b border-[#D4AF37]/15 pb-3">
+            <ShieldAlert className="h-5 w-5 text-rose-300" aria-hidden="true" />
+            <h3 className="text-base font-bold text-[#F3D578]">
+              إدارة صلاحية الكارت والملكية
+            </h3>
+          </div>
+
+          <div className="grid gap-4 md:grid-cols-2">
+            {statusMeta.canUserDeactivate && (
+              <div className="flex flex-col justify-between gap-3 rounded-xl border border-[#D4AF37]/20 bg-[#09090B]/70 p-4">
+                <div className="space-y-1">
+                  <p className="text-sm font-bold text-[#F5F0E1]">إلغاء تفعيل الكارت</p>
+                  <p className="text-xs leading-relaxed text-[#A69E88]">
+                    يوقف الصفحة العامة وينهي ربط بيانات المركبة النشطة مع الاحتفاظ بملكية الكارت لك
+                    لإعادة تفعيله لاحقًا.
+                  </p>
+                </div>
+                <Button
+                  variant="outline"
+                  onClick={() => setIsDeactivateModalOpen(true)}
+                  disabled={isBusy}
+                  leadingIcon={<Ban className="h-4 w-4" aria-hidden="true" />}
+                >
+                  إلغاء تفعيل الكارت
+                </Button>
+              </div>
+            )}
+
+            {statusMeta.canUserRelinquish && (
+              <div className="flex flex-col justify-between gap-3 rounded-xl border border-rose-500/30 bg-rose-950/15 p-4">
+                <div className="space-y-1">
+                  <p className="text-sm font-bold text-rose-200">التنازل عن الكارت</p>
+                  <p className="text-xs leading-relaxed text-rose-200/80">
+                    إجراء نهائي يزيل الكارت من حسابك وقائمتك بشكل دائم ويوقفه عن العمل مع حفظ سجل
+                    الملكية.
+                  </p>
+                </div>
+                <Button
+                  variant="danger"
+                  onClick={() => {
+                    setRelinquishConfirmText('');
+                    setIsRelinquishModalOpen(true);
+                  }}
+                  disabled={isBusy}
+                  leadingIcon={<UserMinus className="h-4 w-4" aria-hidden="true" />}
+                >
+                  التنازل عن الكارت نهائيًا
+                </Button>
+              </div>
+            )}
+          </div>
+        </SurfaceCard>
+      )}
+
+      {/* Edit Vehicle Profile Modal */}
       <ModalSheet
-        isOpen={isGiftModalOpen}
-        onClose={() => setIsGiftModalOpen(false)}
-        title="إهداء الكارت لشخص آخر"
+        isOpen={isEditModalOpen}
+        onClose={() => {
+          if (!isBusy) setIsEditModalOpen(false);
+        }}
+        title="تعديل بيانات المركبة وإعدادات الظهور"
+      >
+        <CarVehicleProfileForm
+          mode="edit"
+          initialProfile={vehicleProfile}
+          isSubmitting={isBusy}
+          onSubmit={handleSaveCarProfile}
+          onCancel={() => setIsEditModalOpen(false)}
+        />
+      </ModalSheet>
+
+      {/* Deactivate Card Confirmation Modal */}
+      <ModalSheet
+        isOpen={isDeactivateModalOpen}
+        onClose={() => {
+          if (!isBusy) setIsDeactivateModalOpen(false);
+        }}
+        title="تأكيد إلغاء تفعيل الكارت"
         footer={
-          <div className="flex justify-end">
-            <Button variant="outline" onClick={() => setIsGiftModalOpen(false)}>
-              إغلاق
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="outline"
+              onClick={() => setIsDeactivateModalOpen(false)}
+              disabled={isBusy}
+            >
+              تراجع
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => void handleConfirmDeactivate()}
+              isLoading={isBusy}
+            >
+              تأكيد إلغاء التفعيل
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-3 text-sm leading-relaxed text-[#C8C0AA]">
+          <p>
+            سيتم إيقاف الكارت (<strong className="text-[#F3D578]">{card.serialNumber}</strong>)
+            وإنهاء ربط الخدمة النشطة مؤقتًا دون حذف السجل التاريخي.
+          </p>
+          <p>
+            ستحتفظ بملكية هذا الكارت، ولن يتمكن أي زائر من الوصول لبياناته حتى تعيد تفعيله عبر
+            مسح رمز QR وإدخال بيانات خدمة جديدة.
+          </p>
+        </div>
+      </ModalSheet>
+
+      {/* Relinquish Card Irreversible Confirmation Modal */}
+      <ModalSheet
+        isOpen={isRelinquishModalOpen}
+        onClose={() => {
+          if (!isBusy) setIsRelinquishModalOpen(false);
+        }}
+        title="تحذير: التنازل النهائي عن الكارت"
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="outline"
+              onClick={() => setIsRelinquishModalOpen(false)}
+              disabled={isBusy}
+            >
+              إلغاء
+            </Button>
+            <Button
+              variant="danger"
+              onClick={() => void handleConfirmRelinquish()}
+              isLoading={isBusy}
+              disabled={relinquishConfirmText.trim() !== 'تنازل'}
+            >
+              تأكيد التنازل النهائي
             </Button>
           </div>
         }
       >
         <div className="space-y-4 text-sm leading-relaxed text-[#C8C0AA]">
-          <p>
-            تتيح منصة <strong className="text-[#F3D578]">QREZA</strong>{' '}
-            إهداء الكارت المطبوع لشخص آخر بحيث يقوم المستلم بمسحه وتفعيله على حسابه المستقل،
-            دون ربطه ببيانات المشتري الأول.
-          </p>
           <AlertBanner
-            variant="warning"
-            title="خارج نطاق هذه المرحلة"
-            message="عملية نقل الملكية وإصدار رمز الإهداء الآمن ستُفعّل في مرحلة ربط عمليات الكروت."
+            variant="error"
+            title="إجراء غير قابل للتراجع"
+            message="بمجرد تأكيد التنازل، سيتم إيقاف الكارت وفصل ارتباطه بحسابك وإزالته نهائيًا من قائمة كروتك."
+          />
+          <p>
+            لتأكيد التنازل عن الكارت (
+            <strong className="text-[#F3D578]">{card.serialNumber}</strong>)، اكتب كلمة{' '}
+            <strong className="text-rose-200">تنازل</strong> في الحقل التالي:
+          </p>
+          <TextInput
+            id="confirm-relinquish-input"
+            label="كلمة التأكيد"
+            placeholder="اكتب: تنازل"
+            value={relinquishConfirmText}
+            onChange={(e) => setRelinquishConfirmText(e.target.value)}
+            disabled={isBusy}
           />
         </div>
       </ModalSheet>

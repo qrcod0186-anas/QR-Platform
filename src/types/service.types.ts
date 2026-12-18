@@ -1,4 +1,9 @@
-import type { CardTypeId, QrCard } from './card.types';
+import type {
+  CardReservation,
+  CardTypeId,
+  CarVehicleProfileInput,
+  QrCard,
+} from './card.types';
 import type {
   ForgotPasswordPayload,
   LoginPayload,
@@ -20,11 +25,18 @@ export type ServiceErrorCode =
   | 'RPC_ACCESS_DENIED'
   | 'RPC_ERROR'
   | 'RPC_INVALID_RESPONSE'
+  | 'MIGRATION_REQUIRED'
+  | 'EDGE_FUNCTION_NOT_DEPLOYED'
   | 'SCHEMA_VERIFICATION_REQUIRED'
   | 'INVALID_INPUT'
   | 'INVALID_QR_TOKEN'
   | 'CARD_UNAVAILABLE'
+  | 'RESERVATION_EXPIRED'
+  | 'RESERVATION_CONFLICT'
   | 'UNAUTHENTICATED'
+  | 'OAUTH_CANCELLED'
+  | 'OAUTH_ERROR'
+  | 'OTP_REQUIRED'
   | 'CAMERA_UNAVAILABLE'
   | 'UNKNOWN';
 
@@ -33,6 +45,7 @@ export interface ServiceResult<T> {
   data?: T;
   errorCode?: ServiceErrorCode;
   requiresEmailConfirmation?: boolean;
+  requiresVerification?: boolean;
   message: string;
 }
 
@@ -44,7 +57,6 @@ export interface CardServiceDefinition {
   iconName: 'car' | 'smartphone' | 'id-card' | 'utensils' | 'layers';
   accentClass: string;
   surfaceTintClass: string;
-  /** Phase 0 note explaining future independent field schema without rendering final forms */
   futureSchemaNoteAr: string;
   isAvailableInPhase0: boolean;
 }
@@ -56,27 +68,58 @@ export interface AuthSessionSnapshot {
   message?: string;
 }
 
+export interface OwnerNotification {
+  id: string;
+  type: string;
+  title: string;
+  body: string;
+  cardId?: string | null;
+  isRead: boolean;
+  readAt?: string | null;
+  createdAt: string;
+  metadata?: Record<string, unknown> | null;
+}
+
 export interface AuthServicePort {
   readonly isConfigured: boolean;
   readonly configErrorMessage: string | null;
   getCurrentSessionState(): Promise<AuthSessionSnapshot>;
   subscribeToAuthChanges(callback: (snapshot: AuthSessionSnapshot) => void): () => void;
   signIn(payload: LoginPayload): Promise<ServiceResult<UserProfile>>;
+  signInWithGoogle(): Promise<ServiceResult<{ redirected: boolean }>>;
+  handleOAuthCallbackUrl(url: string): Promise<ServiceResult<UserProfile>>;
   signUp(payload: RegisterPayload): Promise<ServiceResult<UserProfile>>;
   requestPasswordReset(payload: ForgotPasswordPayload): Promise<ServiceResult<void>>;
+  updateDisplayName(displayName: string): Promise<ServiceResult<UserProfile>>;
+  requestPhoneUpdate(phoneE164: string): Promise<ServiceResult<{ pendingPhone: string }>>;
+  verifyPhoneUpdateOtp(phoneE164: string, otpToken: string): Promise<ServiceResult<UserProfile>>;
+  requestEmailUpdate(newEmail: string): Promise<ServiceResult<{ pendingEmail: string }>>;
+  deleteAccountPermanently(payload: {
+    confirmation: string;
+    password?: string;
+  }): Promise<ServiceResult<void>>;
   signOut(): Promise<ServiceResult<void>>;
 }
 
 export interface DatabaseServicePort {
   readonly isConfigured: boolean;
-  /** Fetches cards owned by the currently authenticated user via auth.uid() and RLS */
   fetchOwnedCards(): Promise<ServiceResult<QrCard[]>>;
   fetchOwnedCardById(cardId: string): Promise<ServiceResult<QrCard | null>>;
-  activateCardByQrToken(qrToken: string): Promise<ServiceResult<QrCard>>;
-  updateCardSettings(
+  reserveCardByQrToken(qrToken: string): Promise<ServiceResult<CardReservation>>;
+  releaseCardReservation(cardId: string, reservationId: string): Promise<ServiceResult<void>>;
+  completeCarCardActivation(
     cardId: string,
-    settings: Partial<QrCard['settings']>
+    reservationId: string,
+    profile: CarVehicleProfileInput
   ): Promise<ServiceResult<QrCard>>;
+  updateCarVehicleProfile(
+    cardId: string,
+    profile: CarVehicleProfileInput
+  ): Promise<ServiceResult<QrCard>>;
+  pauseOwnedCard(cardId: string): Promise<ServiceResult<QrCard>>;
+  resumeOwnedCard(cardId: string): Promise<ServiceResult<QrCard>>;
+  deactivateOwnedCard(cardId: string): Promise<ServiceResult<QrCard>>;
+  relinquishOwnedCard(cardId: string): Promise<ServiceResult<void>>;
 }
 
 export type CameraAvailability =

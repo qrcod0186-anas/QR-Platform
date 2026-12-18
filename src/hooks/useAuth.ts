@@ -1,5 +1,8 @@
+import { App } from '@capacitor/app';
+import { Browser } from '@capacitor/browser';
 import { useCallback, useEffect, useState } from 'react';
 import { authService } from '../services/auth/authService';
+import { deviceService } from '../services/platform/deviceService';
 import type {
   AuthMode,
   ForgotPasswordPayload,
@@ -65,20 +68,84 @@ export function useAuth() {
   useEffect(() => {
     let active = true;
 
-    void authService.getCurrentSessionState().then((snapshot) => {
+    const initializeSession = async () => {
+      if (typeof window !== 'undefined') {
+        const currentUrl = window.location.href;
+        const hasOAuthParams =
+          currentUrl.includes('code=') ||
+          currentUrl.includes('error=') ||
+          currentUrl.includes('access_token=');
+        if (hasOAuthParams) {
+          const oauthResult = await authService.handleOAuthCallbackUrl(currentUrl);
+          if (active) {
+            if (oauthResult.ok && oauthResult.data) {
+              setAuthMode('authenticated');
+              setUser(oauthResult.data);
+              setSessionErrorMessage(null);
+              setAuthFeedback(null);
+            } else if (!oauthResult.ok) {
+              setAuthFeedback({
+                type: oauthResult.errorCode === 'OAUTH_CANCELLED' ? 'info' : 'error',
+                message: oauthResult.message,
+              });
+            }
+          }
+          try {
+            window.history.replaceState({}, document.title, window.location.pathname);
+          } catch {
+            // Ignore history restrictions
+          }
+        }
+      }
+
+      const snapshot = await authService.getCurrentSessionState();
       if (active) {
         applySessionSnapshot(snapshot);
       }
-    });
+    };
+
+    void initializeSession();
 
     const unsubscribe = authService.subscribeToAuthChanges((snapshot) => {
       if (!active) return;
       applySessionSnapshot(snapshot);
     });
 
+    let removeAppUrlListener: (() => void) | undefined;
+    if (deviceService.runtime === 'capacitor_android') {
+      void App.addListener('appUrlOpen', (event) => {
+        if (!active || !event.url) return;
+        if (!event.url.startsWith('com.manas.qreza://auth-callback')) {
+          return;
+        }
+        void Browser.close().catch(() => {});
+        setIsSubmitting(true);
+        void authService.handleOAuthCallbackUrl(event.url).then((result) => {
+          if (!active) return;
+          setIsSubmitting(false);
+          if (result.ok && result.data) {
+            setAuthMode('authenticated');
+            setUser(result.data);
+            setSessionErrorMessage(null);
+            setAuthFeedback(null);
+          } else {
+            setAuthFeedback({
+              type: result.errorCode === 'OAUTH_CANCELLED' ? 'info' : 'error',
+              message: result.message,
+            });
+          }
+        });
+      }).then((handle) => {
+        removeAppUrlListener = () => {
+          void handle.remove();
+        };
+      });
+    }
+
     return () => {
       active = false;
       unsubscribe();
+      removeAppUrlListener?.();
     };
   }, [applySessionSnapshot]);
 
@@ -115,6 +182,24 @@ export function useAuth() {
       type: result.errorCode === 'ENV_NOT_CONFIGURED' ? 'warning' : 'error',
       message: result.message,
     });
+    return result;
+  }, []);
+
+  const attemptGoogleSignIn = useCallback(async () => {
+    setIsSubmitting(true);
+    setAuthFeedback(null);
+    const result = await authService.signInWithGoogle();
+    setIsSubmitting(false);
+
+    if (!result.ok) {
+      setAuthFeedback({
+        type:
+          result.errorCode === 'ENV_NOT_CONFIGURED' || result.errorCode === 'OAUTH_ERROR'
+            ? 'warning'
+            : 'error',
+        message: result.message,
+      });
+    }
     return result;
   }, []);
 
@@ -175,12 +260,38 @@ export function useAuth() {
     return result;
   }, []);
 
+  const refreshProfile = useCallback(async () => {
+    const snapshot = await authService.getCurrentSessionState();
+    applySessionSnapshot(snapshot);
+  }, [applySessionSnapshot]);
+
   const signOut = useCallback(async () => {
     await authService.signOut();
     setAuthMode('unauthenticated');
     setUser(null);
     setSessionErrorMessage(null);
     setAuthFeedback(null);
+  }, []);
+
+  const clearLocalSessionAfterAccountDeletion = useCallback(async () => {
+    try {
+      await authService.signOut();
+    } catch {
+      // Auth user is already deleted on backend
+    }
+    try {
+      window.localStorage.clear();
+      window.sessionStorage.clear();
+    } catch {
+      // Ignore storage access errors
+    }
+    setAuthMode('unauthenticated');
+    setUser(null);
+    setSessionErrorMessage(null);
+    setAuthFeedback({
+      type: 'info',
+      message: 'تم حذف حسابك نهائيًا وإيقاف جميع الكروت المرتبطة به.',
+    });
   }, []);
 
   return {
@@ -193,9 +304,12 @@ export function useAuth() {
     authFeedback,
     clearFeedback,
     restoreSession,
+    refreshProfile,
     attemptSignIn,
+    attemptGoogleSignIn,
     attemptSignUp,
     attemptPasswordReset,
     signOut,
+    clearLocalSessionAfterAccountDeletion,
   };
 }

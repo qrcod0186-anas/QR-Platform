@@ -1,5 +1,5 @@
 import React from 'react';
-import { CreditCard, Home, LogOut, QrCode, Settings, User } from 'lucide-react';
+import { Bell, CreditCard, Home, LogOut, QrCode, Settings, User } from 'lucide-react';
 import { QrCodMark } from '../assets/QrCodMark';
 import type { AppRoute } from '../types/navigation.types';
 import { cn } from '../utils/cn';
@@ -8,6 +8,7 @@ import { PRIMARY_NAV_ITEMS, type NavItemConfig } from './navConfig';
 interface DesktopSidebarProps {
   currentRoute: AppRoute;
   userName: string;
+  unreadNotificationsCount: number;
   onNavigate: (route: AppRoute) => void;
   onSignOut: () => void;
 }
@@ -21,6 +22,8 @@ function SidebarIcon({ iconKey }: { iconKey: NavItemConfig['iconKey'] }) {
       return <CreditCard className={cls} aria-hidden="true" />;
     case 'scan':
       return <QrCode className={cls} aria-hidden="true" />;
+    case 'notifications':
+      return <Bell className={cls} aria-hidden="true" />;
     case 'profile':
       return <User className={cls} aria-hidden="true" />;
     case 'settings':
@@ -31,6 +34,7 @@ function SidebarIcon({ iconKey }: { iconKey: NavItemConfig['iconKey'] }) {
 export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
   currentRoute,
   userName,
+  unreadNotificationsCount,
   onNavigate,
   onSignOut,
 }) => {
@@ -56,14 +60,22 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
               onClick={() => onNavigate(item.route)}
               aria-current={isActive ? 'page' : undefined}
               className={cn(
-                'flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-bold whitespace-nowrap transition-colors cursor-pointer',
+                'flex min-h-[44px] w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-sm font-bold whitespace-nowrap transition-colors cursor-pointer',
                 isActive
                   ? 'border border-[#D4AF37]/35 bg-[#D4AF37]/15 text-[#F3D578]'
                   : 'border border-transparent text-[#C8C0AA] hover:bg-white/5 hover:text-[#F3D578]'
               )}
             >
-              <SidebarIcon iconKey={item.iconKey} />
-              <span>{item.labelAr}</span>
+              <span className="flex items-center gap-3">
+                <SidebarIcon iconKey={item.iconKey} />
+                <span>{item.labelAr}</span>
+              </span>
+
+              {item.route === 'notifications' && unreadNotificationsCount > 0 && (
+                <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#D4AF37] px-1.5 text-[11px] font-extrabold text-[#09090B] tabular-nums">
+                  {unreadNotificationsCount > 99 ? '99+' : unreadNotificationsCount}
+                </span>
+              )}
             </button>
           );
         })}
@@ -71,9 +83,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
 
       <div className="border-t border-[#D4AF37]/20 p-4 space-y-3">
         <div className="px-2">
-          <p className="truncate text-sm font-bold text-[#F5F0E1]">
-            {userName}
-          </p>
+          <p className="truncate text-sm font-bold text-[#F5F0E1]">{userName}</p>
           <p className="text-xs text-[#A69E88]">حساب نشط</p>
         </div>
         <button

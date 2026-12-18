@@ -59,6 +59,7 @@ export const supabaseConfigStatus: SupabaseConfigStatus =
 export const supabase: SupabaseClient | null = supabaseConfigStatus.isConfigured
   ? createClient(rawUrl, rawAnonKey, {
       auth: {
+        flowType: 'pkce',
         persistSession: true,
         autoRefreshToken: true,
         detectSessionInUrl: true,

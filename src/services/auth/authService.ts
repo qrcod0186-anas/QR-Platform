@@ -1,3 +1,4 @@
+import { Browser } from '@capacitor/browser';
 import type { User } from '@supabase/supabase-js';
 import type {
   AuthServicePort,
@@ -11,7 +12,8 @@ import type {
   RegisterPayload,
   UserProfile,
 } from '../../types/user.types';
-import { normalizePhoneToE164 } from '../../utils/validators';
+import { isValidEmail, normalizePhoneToE164 } from '../../utils/validators';
+import { deviceService } from '../platform/deviceService';
 import { supabase, supabaseConfigStatus } from '../supabase/supabaseClient';
 
 interface RawProfileRow {
@@ -20,10 +22,13 @@ interface RawProfileRow {
   full_name?: string | null;
   phone_e164?: string | null;
   phone?: string | null;
+  avatar_url?: string | null;
   city?: string | null;
   account_status?: string | null;
   created_at?: string | null;
 }
+
+const CAPACITOR_OAUTH_REDIRECT = 'com.manas.qreza://auth-callback';
 
 function isNetworkErrorMessage(message: string): boolean {
   const lower = message.toLowerCase();
@@ -31,6 +36,7 @@ function isNetworkErrorMessage(message: string): boolean {
     lower.includes('failed to fetch') ||
     lower.includes('networkerror') ||
     lower.includes('network request failed') ||
+    lower.includes('load failed') ||
     lower.includes('fetch')
   );
 }
@@ -63,6 +69,26 @@ function mapSupabaseAuthError(errorMessage: string): {
       message: 'هذا البريد الإلكتروني مسجل مسبقًا. جرّب تسجيل الدخول أو استعادة كلمة المرور.',
     };
   }
+  if (
+    lower.includes('provider is not enabled') ||
+    lower.includes('unsupported provider')
+  ) {
+    return {
+      code: 'OAUTH_ERROR',
+      message: 'تسجيل الدخول عبر Google غير مفعّل حاليًا في إعدادات Supabase Auth.',
+    };
+  }
+  if (
+    lower.includes('phone_provider_disabled') ||
+    lower.includes('sms') ||
+    lower.includes('phone provider')
+  ) {
+    return {
+      code: 'OTP_REQUIRED',
+      message:
+        'خدمة التحقق عبر رسائل الهاتف (SMS OTP) غير مهيأة حاليًا في إعدادات Supabase Auth، ولا يمكن اعتماد رقم جديد دون تحقق.',
+    };
+  }
   if (isNetworkErrorMessage(errorMessage)) {
     return {
       code: 'NETWORK_ERROR',
@@ -78,16 +104,21 @@ function mapSupabaseAuthError(errorMessage: string): {
 
 function mapUserProfile(authUser: User, profileRow: RawProfileRow): UserProfile {
   const meta = (authUser.user_metadata ?? {}) as Record<string, unknown>;
+  const appMeta = (authUser.app_metadata ?? {}) as Record<string, unknown>;
   const displayName =
     profileRow.display_name ??
     profileRow.full_name ??
     (typeof meta.full_name === 'string' ? meta.full_name : undefined) ??
     (typeof meta.display_name === 'string' ? meta.display_name : undefined) ??
+    (typeof meta.name === 'string' ? meta.name : undefined) ??
     authUser.email ??
     'مستخدم';
 
-  const profilePhone = typeof profileRow.phone_e164 === 'string' ? profileRow.phone_e164.trim() : '';
-  const metadataPhone = typeof meta.phone_e164 === 'string' ? meta.phone_e164.trim() : '';
+  const profilePhone =
+    typeof profileRow.phone_e164 === 'string' ? profileRow.phone_e164.trim() : '';
+  const authPhone = typeof authUser.phone === 'string' ? authUser.phone.trim() : '';
+  const metadataPhone =
+    typeof meta.phone_e164 === 'string' ? meta.phone_e164.trim() : '';
 
   let phone = '';
   let phoneSource: UserProfile['phoneSource'] = 'none';
@@ -95,19 +126,32 @@ function mapUserProfile(authUser: User, profileRow: RawProfileRow): UserProfile 
   if (profilePhone) {
     phone = profilePhone;
     phoneSource = 'profile';
+  } else if (authPhone) {
+    phone = authPhone;
+    phoneSource = 'profile';
   } else if (metadataPhone) {
     phone = metadataPhone;
     phoneSource = 'metadata_temp';
   }
 
+  const avatarUrl =
+    (typeof profileRow.avatar_url === 'string' && profileRow.avatar_url.trim()) ||
+    (typeof meta.avatar_url === 'string' && meta.avatar_url.trim()) ||
+    (typeof meta.picture === 'string' && meta.picture.trim()) ||
+    null;
+
   return {
     id: authUser.id,
     fullName: displayName,
     email: authUser.email ?? '',
+    pendingEmail: authUser.new_email ?? null,
     phone,
+    pendingPhone: authUser.new_phone ?? null,
     phoneSource,
+    avatarUrl,
     city: profileRow.city ?? undefined,
     accountStatus: profileRow.account_status ?? 'inactive',
+    authProvider: typeof appMeta.provider === 'string' ? appMeta.provider : 'email',
     createdAt: profileRow.created_at ?? authUser.created_at,
   };
 }
@@ -155,7 +199,10 @@ function classifyPostgrestProfileError(error: {
   };
 }
 
-async function resolveActiveProfile(authUser: User): Promise<AuthSessionSnapshot> {
+async function resolveActiveProfile(
+  authUser: User,
+  retryForTrigger = false
+): Promise<AuthSessionSnapshot> {
   if (!supabase) {
     return {
       status: 'unauthenticated',
@@ -166,11 +213,22 @@ async function resolveActiveProfile(authUser: User): Promise<AuthSessionSnapshot
   }
 
   try {
-    const { data, error } = await supabase
+    let { data, error } = await supabase
       .from('profiles')
       .select('*')
       .eq('id', authUser.id)
       .maybeSingle();
+
+    if (!error && !data && retryForTrigger) {
+      await new Promise((r) => window.setTimeout(r, 600));
+      const retryRes = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('id', authUser.id)
+        .maybeSingle();
+      data = retryRes.data;
+      error = retryRes.error;
+    }
 
     if (error) {
       return classifyPostgrestProfileError(error);
@@ -273,15 +331,15 @@ class SupabaseAuthService implements AuthServicePort {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
+    } = supabase.auth.onAuthStateChange((event, session) => {
       if (!session?.user) {
         callback({ status: 'unauthenticated', user: null });
         return;
       }
 
-      // Defer Supabase PostgREST call outside the auth state callback to avoid client lock contention.
+      const shouldRetry = event === 'SIGNED_IN';
       window.setTimeout(() => {
-        void resolveActiveProfile(session.user).then(callback);
+        void resolveActiveProfile(session.user, shouldRetry).then(callback);
       }, 0);
     });
 
@@ -341,6 +399,167 @@ class SupabaseAuthService implements AuthServicePort {
     }
   }
 
+  async signInWithGoogle(): Promise<ServiceResult<{ redirected: boolean }>> {
+    if (!supabase) {
+      return {
+        ok: false,
+        errorCode: 'ENV_NOT_CONFIGURED',
+        message:
+          supabaseConfigStatus.message ??
+          'إعدادات Supabase غير مهيأة في متغيرات البيئة.',
+      };
+    }
+
+    const isAndroidNative = deviceService.runtime === 'capacitor_android';
+    const redirectTo = isAndroidNative
+      ? CAPACITOR_OAUTH_REDIRECT
+      : typeof window !== 'undefined'
+        ? `${window.location.origin}${window.location.pathname}`
+        : undefined;
+
+    try {
+      const { data, error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo,
+          skipBrowserRedirect: isAndroidNative,
+          queryParams: {
+            prompt: 'select_account',
+          },
+        },
+      });
+
+      if (error) {
+        const mapped = mapSupabaseAuthError(error.message);
+        return {
+          ok: false,
+          errorCode: mapped.code,
+          message: mapped.message,
+        };
+      }
+
+      if (isAndroidNative) {
+        if (!data?.url) {
+          return {
+            ok: false,
+            errorCode: 'OAUTH_ERROR',
+            message: 'لم يرجع خادم المصادقة رابط تسجيل الدخول عبر Google.',
+          };
+        }
+        await Browser.open({ url: data.url });
+      }
+
+      return {
+        ok: true,
+        data: { redirected: true },
+        message: 'جارٍ التوجيه إلى صفحة تسجيل الدخول بحساب Google...',
+      };
+    } catch {
+      return {
+        ok: false,
+        errorCode: 'NETWORK_ERROR',
+        message: 'تعذر بدء تسجيل الدخول عبر Google. تحقق من اتصال الإنترنت وإعدادات المزود.',
+      };
+    }
+  }
+
+  async handleOAuthCallbackUrl(url: string): Promise<ServiceResult<UserProfile>> {
+    if (!supabase) {
+      return {
+        ok: false,
+        errorCode: 'ENV_NOT_CONFIGURED',
+        message: 'إعدادات Supabase غير مهيأة.',
+      };
+    }
+
+    try {
+      const parsed = new URL(url);
+      const searchParams = parsed.searchParams;
+      const hashRaw = parsed.hash.startsWith('#') ? parsed.hash.slice(1) : parsed.hash;
+      const hashParams = new URLSearchParams(hashRaw);
+
+      const errorParam = searchParams.get('error') ?? hashParams.get('error');
+      const errorDesc =
+        searchParams.get('error_description') ?? hashParams.get('error_description') ?? '';
+
+      if (errorParam) {
+        const lowerErr = `${errorParam} ${errorDesc}`.toLowerCase();
+        if (lowerErr.includes('access_denied') || lowerErr.includes('cancel')) {
+          return {
+            ok: false,
+            errorCode: 'OAUTH_CANCELLED',
+            message: 'تم إلغاء تسجيل الدخول بحساب Google.',
+          };
+        }
+        return {
+          ok: false,
+          errorCode: 'OAUTH_ERROR',
+          message: 'تعذر إتمام تسجيل الدخول عبر Google. يرجى المحاولة مرة أخرى.',
+        };
+      }
+
+      const code = searchParams.get('code');
+      const accessToken = hashParams.get('access_token');
+      const refreshToken = hashParams.get('refresh_token');
+
+      let sessionUser: User | null = null;
+
+      if (code) {
+        const { data, error } = await supabase.auth.exchangeCodeForSession(code);
+        if (error || !data.user) {
+          return {
+            ok: false,
+            errorCode: 'OAUTH_ERROR',
+            message: 'تعذر تأكيد جلسة Google OAuth. أعد المحاولة من جديد.',
+          };
+        }
+        sessionUser = data.user;
+      } else if (accessToken && refreshToken) {
+        const { data, error } = await supabase.auth.setSession({
+          access_token: accessToken,
+          refresh_token: refreshToken,
+        });
+        if (error || !data.user) {
+          return {
+            ok: false,
+            errorCode: 'OAUTH_ERROR',
+            message: 'تعذر استعادة جلسة Google OAuth.',
+          };
+        }
+        sessionUser = data.user;
+      } else {
+        return {
+          ok: false,
+          errorCode: 'OAUTH_ERROR',
+          message: 'رابط العودة من Google لا يحتوي على رمز مصادقة صالح.',
+        };
+      }
+
+      const profileSnapshot = await resolveActiveProfile(sessionUser, true);
+      if (profileSnapshot.status !== 'authenticated' || !profileSnapshot.user) {
+        return {
+          ok: false,
+          errorCode: profileSnapshot.errorCode ?? 'PROFILE_NOT_FOUND',
+          message:
+            profileSnapshot.message ??
+            'تم التحقق من حساب Google، لكن سجل الملف الشخصي غير نشط أو لم يكتمل بعد.',
+        };
+      }
+
+      return {
+        ok: true,
+        data: profileSnapshot.user,
+        message: 'تم تسجيل الدخول بحساب Google بنجاح.',
+      };
+    } catch {
+      return {
+        ok: false,
+        errorCode: 'OAUTH_ERROR',
+        message: 'حدث خطأ أثناء معالجة استجابة تسجيل الدخول بحساب Google.',
+      };
+    }
+  }
+
   async signUp(payload: RegisterPayload): Promise<ServiceResult<UserProfile>> {
     if (!supabase) {
       return {
@@ -384,7 +603,6 @@ class SupabaseAuthService implements AuthServicePort {
         };
       }
 
-      // Supabase returns an empty identities array when the email already exists with confirmation enabled.
       if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
         return {
           ok: false,
@@ -403,7 +621,7 @@ class SupabaseAuthService implements AuthServicePort {
       }
 
       if (data.user && data.session) {
-        const profileSnapshot = await resolveActiveProfile(data.user);
+        const profileSnapshot = await resolveActiveProfile(data.user, true);
         if (profileSnapshot.status === 'authenticated' && profileSnapshot.user) {
           return {
             ok: true,
@@ -471,6 +689,354 @@ class SupabaseAuthService implements AuthServicePort {
         ok: false,
         errorCode: 'NETWORK_ERROR',
         message: 'تعذر الاتصال بالخادم لإرسال طلب الاستعادة.',
+      };
+    }
+  }
+
+  async updateDisplayName(displayName: string): Promise<ServiceResult<UserProfile>> {
+    if (!supabase) {
+      return {
+        ok: false,
+        errorCode: 'ENV_NOT_CONFIGURED',
+        message: 'إعدادات Supabase غير مهيأة.',
+      };
+    }
+
+    const trimmed = displayName.trim();
+    if (trimmed.length < 3 || trimmed.length > 80) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_INPUT',
+        message: 'يجب أن يتراوح الاسم بين 3 و80 حرفًا.',
+      };
+    }
+
+    try {
+      const { data: userRes, error: userErr } = await supabase.auth.getUser();
+      if (userErr || !userRes.user) {
+        return {
+          ok: false,
+          errorCode: 'UNAUTHENTICATED',
+          message: 'انتهت جلسة المستخدم. يرجى تسجيل الدخول مجددًا.',
+        };
+      }
+
+      const { error: profileError } = await supabase
+        .from('profiles')
+        .update({ display_name: trimmed })
+        .eq('id', userRes.user.id);
+
+      if (profileError) {
+        return {
+          ok: false,
+          errorCode:
+            profileError.code === '42501' ? 'PROFILE_ACCESS_DENIED' : 'PROFILE_QUERY_ERROR',
+          message: 'تعذر حفظ الاسم في سجل الملف الشخصي.',
+        };
+      }
+
+      const { data: updatedAuth, error: authErr } = await supabase.auth.updateUser({
+        data: {
+          full_name: trimmed,
+          display_name: trimmed,
+        },
+      });
+
+      const targetUser = updatedAuth.user ?? userRes.user;
+      if (authErr) {
+        // Profile was updated; keep user refreshed from DB
+        const snap = await resolveActiveProfile(userRes.user);
+        if (snap.status === 'authenticated' && snap.user) {
+          return {
+            ok: true,
+            data: snap.user,
+            message: 'تم تحديث الاسم في ملفك الشخصي.',
+          };
+        }
+      }
+
+      const snapshot = await resolveActiveProfile(targetUser);
+      if (snapshot.status !== 'authenticated' || !snapshot.user) {
+        return {
+          ok: false,
+          errorCode: 'PROFILE_QUERY_ERROR',
+          message: 'تم حفظ الاسم، لكن تعذر إعادة قراءة الملف الشخصي.',
+        };
+      }
+
+      return {
+        ok: true,
+        data: snapshot.user,
+        message: 'تم تحديث الاسم بنجاح.',
+      };
+    } catch {
+      return {
+        ok: false,
+        errorCode: 'NETWORK_ERROR',
+        message: 'تعذر الاتصال بالخادم لتحديث الاسم.',
+      };
+    }
+  }
+
+  async requestPhoneUpdate(phoneE164: string): Promise<ServiceResult<{ pendingPhone: string }>> {
+    if (!supabase) {
+      return {
+        ok: false,
+        errorCode: 'ENV_NOT_CONFIGURED',
+        message: 'إعدادات Supabase غير مهيأة.',
+      };
+    }
+
+    const normalized = normalizePhoneToE164(phoneE164);
+    if (!normalized) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_INPUT',
+        message: 'يرجى إدخال رقم الجوال بالصيغة الدولية الصحيحة (مثال: +966500000000).',
+      };
+    }
+
+    try {
+      const { error } = await supabase.auth.updateUser({
+        phone: normalized,
+      });
+
+      if (error) {
+        const mapped = mapSupabaseAuthError(error.message);
+        return {
+          ok: false,
+          errorCode: mapped.code,
+          message: mapped.message,
+        };
+      }
+
+      return {
+        ok: true,
+        requiresVerification: true,
+        data: { pendingPhone: normalized },
+        message:
+          'تم إرسال رمز التحقق (OTP) إلى رقم الجوال الجديد. لن يُعتمد الرقم حتى يتم تأكيد الرمز.',
+      };
+    } catch {
+      return {
+        ok: false,
+        errorCode: 'NETWORK_ERROR',
+        message: 'تعذر الاتصال بالخادم لإرسال رمز التحقق للهاتف.',
+      };
+    }
+  }
+
+  async verifyPhoneUpdateOtp(
+    phoneE164: string,
+    otpToken: string
+  ): Promise<ServiceResult<UserProfile>> {
+    if (!supabase) {
+      return {
+        ok: false,
+        errorCode: 'ENV_NOT_CONFIGURED',
+        message: 'إعدادات Supabase غير مهيأة.',
+      };
+    }
+
+    const normalized = normalizePhoneToE164(phoneE164);
+    const cleanedOtp = otpToken.trim();
+    if (!normalized || cleanedOtp.length < 4) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_INPUT',
+        message: 'يرجى إدخال رمز التحقق OTP بشكل صحيح.',
+      };
+    }
+
+    try {
+      const { data, error } = await supabase.auth.verifyOtp({
+        phone: normalized,
+        token: cleanedOtp,
+        type: 'phone_change',
+      });
+
+      if (error || !data.user) {
+        return {
+          ok: false,
+          errorCode: 'INVALID_CREDENTIALS',
+          message: 'رمز التحقق غير صحيح أو منتهي الصلاحية. لم يتم تعديل رقم الهاتف.',
+        };
+      }
+
+      // Sync verified phone to public.profiles only after OTP succeeds
+      const { error: profileError } = await supabase
+        .from('profiles')
+        .update({ phone_e164: normalized })
+        .eq('id', data.user.id);
+
+      if (profileError) {
+        return {
+          ok: false,
+          errorCode: 'PROFILE_QUERY_ERROR',
+          message:
+            'تم التحقق من الرقم في نظام المصادقة، لكن تعذر مزامنته مع سجل الملف الشخصي (RLS/صلاحيات).',
+        };
+      }
+
+      const snapshot = await resolveActiveProfile(data.user);
+      if (snapshot.status !== 'authenticated' || !snapshot.user) {
+        return {
+          ok: false,
+          errorCode: 'PROFILE_QUERY_ERROR',
+          message: 'تم تأكيد الرقم، لكن تعذر تحديث عرض الملف الشخصي.',
+        };
+      }
+
+      return {
+        ok: true,
+        data: snapshot.user,
+        message: 'تم التحقق من رقم الجوال الجديد واعتماده في حسابك بنجاح.',
+      };
+    } catch {
+      return {
+        ok: false,
+        errorCode: 'NETWORK_ERROR',
+        message: 'تعذر الاتصال بالخادم للتحقق من رمز OTP.',
+      };
+    }
+  }
+
+  async requestEmailUpdate(newEmail: string): Promise<ServiceResult<{ pendingEmail: string }>> {
+    if (!supabase) {
+      return {
+        ok: false,
+        errorCode: 'ENV_NOT_CONFIGURED',
+        message: 'إعدادات Supabase غير مهيأة.',
+      };
+    }
+
+    const trimmed = newEmail.trim().toLowerCase();
+    if (!isValidEmail(trimmed)) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_INPUT',
+        message: 'يرجى إدخال بريد إلكتروني صحيح.',
+      };
+    }
+
+    try {
+      const emailRedirectTo = typeof window !== 'undefined' ? window.location.origin : undefined;
+      const { data, error } = await supabase.auth.updateUser(
+        { email: trimmed },
+        emailRedirectTo ? { emailRedirectTo } : undefined
+      );
+
+      if (error) {
+        const mapped = mapSupabaseAuthError(error.message);
+        return {
+          ok: false,
+          errorCode: mapped.code,
+          message: mapped.message,
+        };
+      }
+
+      return {
+        ok: true,
+        requiresVerification: true,
+        data: { pendingEmail: data.user?.new_email ?? trimmed },
+        message:
+          'تم إرسال رابط تأكيد البريد الإلكتروني الجديد. لن يتغير البريد المعتمد قبل فتح الرابط وإتمام التأكيد.',
+      };
+    } catch {
+      return {
+        ok: false,
+        errorCode: 'NETWORK_ERROR',
+        message: 'تعذر الاتصال بالخادم لطلب تغيير البريد الإلكتروني.',
+      };
+    }
+  }
+
+  async deleteAccountPermanently(payload: {
+    confirmation: string;
+    password?: string;
+  }): Promise<ServiceResult<void>> {
+    if (!supabase) {
+      return {
+        ok: false,
+        errorCode: 'ENV_NOT_CONFIGURED',
+        message: 'إعدادات Supabase غير مهيأة.',
+      };
+    }
+
+    try {
+      const { data: userRes, error: userErr } = await supabase.auth.getUser();
+      if (userErr || !userRes.user) {
+        return {
+          ok: false,
+          errorCode: 'UNAUTHENTICATED',
+          message: 'يجب أن تكون مسجلًا للدخول لإتمام حذف الحساب.',
+        };
+      }
+
+      // Re-authenticate password if provided for email/password accounts
+      if (payload.password && userRes.user.email) {
+        const { error: reauthError } = await supabase.auth.signInWithPassword({
+          email: userRes.user.email,
+          password: payload.password,
+        });
+        if (reauthError) {
+          return {
+            ok: false,
+            errorCode: 'INVALID_CREDENTIALS',
+            message: 'كلمة المرور غير صحيحة. فشل إعادة التحقق من الهوية.',
+          };
+        }
+      }
+
+      const { data, error } = await supabase.functions.invoke('delete-account', {
+        body: {
+          confirmation: payload.confirmation,
+          password: payload.password,
+        },
+      });
+
+      if (error) {
+        const msg = (error.message ?? '').toLowerCase();
+        if (
+          msg.includes('404') ||
+          msg.includes('not found') ||
+          msg.includes('failed to send a request to the edge function') ||
+          msg.includes('relay')
+        ) {
+          return {
+            ok: false,
+            errorCode: 'EDGE_FUNCTION_NOT_DEPLOYED',
+            message:
+              'وظيفة حذف الحساب الخلفية (Edge Function: delete-account) غير منشورة بعد على مشروع Supabase DEV. لا يمكن حذف الحساب من الواجهة دونها.',
+          };
+        }
+        return {
+          ok: false,
+          errorCode: 'RPC_ERROR',
+          message: 'تعذر تنفيذ حذف الحساب على الخادم. يرجى المحاولة لاحقًا.',
+        };
+      }
+
+      const resp = data as { ok?: boolean; status?: string; message?: string } | null;
+      if (!resp || resp.ok !== true) {
+        return {
+          ok: false,
+          errorCode: 'RPC_INVALID_RESPONSE',
+          message:
+            resp?.message ??
+            'لم يؤكد الخادم اكتمال أرشفة وحذف الحساب. لم يتم حذف الجلسة.',
+        };
+      }
+
+      return {
+        ok: true,
+        message: 'تم أرشفة بياناتك وإيقاف جميع الكروت وحذف الحساب نهائيًا.',
+      };
+    } catch {
+      return {
+        ok: false,
+        errorCode: 'NETWORK_ERROR',
+        message: 'تعذر الاتصال بخادم حذف الحساب. تحقق من اتصال الإنترنت.',
       };
     }
   }

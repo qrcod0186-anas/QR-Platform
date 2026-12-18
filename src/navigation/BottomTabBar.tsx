@@ -1,5 +1,5 @@
 import React from 'react';
-import { CreditCard, Home, QrCode, Settings, User } from 'lucide-react';
+import { Bell, CreditCard, Home, QrCode, Settings, User } from 'lucide-react';
 import type { AppRoute } from '../types/navigation.types';
 import { cn } from '../utils/cn';
 import { PRIMARY_NAV_ITEMS, type NavItemConfig } from './navConfig';
@@ -18,6 +18,8 @@ function NavIcon({ iconKey, active }: { iconKey: NavItemConfig['iconKey']; activ
       return <CreditCard className={cls} aria-hidden="true" />;
     case 'scan':
       return <QrCode className={cls} aria-hidden="true" />;
+    case 'notifications':
+      return <Bell className={cls} aria-hidden="true" />;
     case 'profile':
       return <User className={cls} aria-hidden="true" />;
     case 'settings':

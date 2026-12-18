@@ -1,16 +1,32 @@
-import React from 'react';
-import { Bell, Lock, Monitor, Moon, RotateCcw, Smartphone, Sun } from 'lucide-react';
+import React, { useState } from 'react';
+import {
+  Bell,
+  Lock,
+  Monitor,
+  Moon,
+  RotateCcw,
+  Smartphone,
+  Sun,
+  Trash2,
+} from 'lucide-react';
+import { AlertBanner } from '../../components/ui/AlertBanner';
 import { Button } from '../../components/ui/Button';
+import { ModalSheet } from '../../components/ui/ModalSheet';
 import { SurfaceCard } from '../../components/ui/SurfaceCard';
+import { TextInput } from '../../components/ui/TextInput';
 import { ToggleSwitch } from '../../components/ui/ToggleSwitch';
 import { CAPACITOR_PREP_CONFIG } from '../../config/capacitor.config';
+import { authService } from '../../services/auth/authService';
 import type { AppSettings, ThemePreference } from '../../types/ui.types';
+import type { UserProfile } from '../../types/user.types';
 import { cn } from '../../utils/cn';
 
 interface SettingsPageProps {
+  user: UserProfile;
   settings: AppSettings;
   onUpdateSetting: <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => void;
   onResetSettings: () => void;
+  onAccountDeleted: () => Promise<void>;
 }
 
 const THEME_OPTIONS: Array<{
@@ -24,10 +40,47 @@ const THEME_OPTIONS: Array<{
 ];
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
+  user,
   settings,
   onUpdateSetting,
   onResetSettings,
+  onAccountDeleted,
 }) => {
+  const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const requiresPasswordReauth = user.authProvider !== 'google';
+  const canConfirmDelete =
+    deleteConfirmText.trim() === 'حذف' &&
+    (!requiresPasswordReauth || deletePassword.length >= 6);
+
+  const handleConfirmDeleteAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isDeleting || !canConfirmDelete) return;
+
+    setIsDeleting(true);
+    setDeleteError(null);
+    try {
+      const result = await authService.deleteAccountPermanently({
+        confirmation: deleteConfirmText.trim(),
+        password: requiresPasswordReauth ? deletePassword : undefined,
+      });
+
+      if (!result.ok) {
+        setDeleteError(result.message);
+        return;
+      }
+
+      setIsDeleteModalOpen(false);
+      await onAccountDeleted();
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="grid gap-6 lg:grid-cols-12">
@@ -90,7 +143,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           <div className="divide-y divide-[#D4AF37]/15">
             <ToggleSwitch
               label="إشعارات التطبيق العامة"
-              description="استلام إشعارات حالة التفعيل والتحديثات المهمة (جاهز لربط Capacitor)."
+              description="استلام إشعارات حالة التفعيل والتحديثات المهمة."
               checked={settings.pushNotificationsEnabled}
               onChange={(val) => onUpdateSetting('pushNotificationsEnabled', val)}
             />
@@ -120,14 +173,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </div>
           <div className="space-y-1">
             <h3 className="text-sm font-bold text-[#F5F0E1]">
-              جاهزية التغليف لتطبيق Android (Capacitor)
+              تطبيق QREZA للأندرويد والويب
             </h3>
             <p className="text-xs leading-relaxed text-[#A69E88]">
-              معرّف الحزمة المعدّ مسبقًا:{' '}
+              معرّف الحزمة:{' '}
               <code className="font-mono text-[#E5C76B]" dir="ltr">
                 {CAPACITOR_PREP_CONFIG.appId}
-              </code>{' '}
-              · مهيأ لربط الكاميرا والإشعارات الأصلية في مرحلة التغليف.
+              </code>
             </p>
           </div>
         </div>
@@ -141,10 +193,109 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </Button>
       </SurfaceCard>
 
+      {/* Permanent Account Deletion Danger Zone */}
+      <SurfaceCard padding="md" className="space-y-4 border-rose-500/35 bg-rose-950/10">
+        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+          <div className="space-y-1">
+            <h3 className="text-base font-extrabold text-rose-200">
+              حذف الحساب نهائيًا
+            </h3>
+            <p className="max-w-2xl text-xs leading-relaxed text-rose-200/80">
+              سيؤدي حذف الحساب إلى أرشفة بيانات الحساب والكروت في الأرشيف الرسمي بالخادم،
+              وإيقاف جميع كروتك وإبطال رموزها، وحذف حساب الدخول نهائيًا دون إمكانية التراجع.
+            </p>
+          </div>
+
+          <Button
+            variant="danger"
+            onClick={() => {
+              setDeletePassword('');
+              setDeleteConfirmText('');
+              setDeleteError(null);
+              setIsDeleteModalOpen(true);
+            }}
+            leadingIcon={<Trash2 className="h-4 w-4" aria-hidden="true" />}
+          >
+            حذف الحساب نهائيًا
+          </Button>
+        </div>
+      </SurfaceCard>
+
       <div className="flex items-center gap-2 text-xs text-[#A69E88]">
         <Bell className="h-3.5 w-3.5 shrink-0 text-[#D4AF37]" aria-hidden="true" />
         <span>QREZA — إعدادات التطبيق والخصوصية</span>
       </div>
+
+      {/* Permanent Account Deletion Confirmation Modal */}
+      <ModalSheet
+        isOpen={isDeleteModalOpen}
+        onClose={() => {
+          if (!isDeleting) setIsDeleteModalOpen(false);
+        }}
+        title="تأكيد الحذف النهائي للحساب"
+      >
+        <form onSubmit={handleConfirmDeleteAccount} className="space-y-4" noValidate>
+          <AlertBanner
+            variant="error"
+            title="تحذير: عملية نهائية لا يمكن التراجع عنها"
+            message="عند تأكيد الحذف، ستتوقف جميع كروتك فورًا وتنتقل للأرشيف الرسمي، ويُحذف حساب الدخول بشكل دائم."
+          />
+
+          {deleteError && (
+            <AlertBanner
+              variant="warning"
+              title="تعذر تنفيذ حذف الحساب"
+              message={deleteError}
+            />
+          )}
+
+          {requiresPasswordReauth ? (
+            <TextInput
+              id="delete-account-password"
+              type="password"
+              label="كلمة المرور الحالية (للتحقق من الهوية)"
+              dir="ltr"
+              placeholder="أدخل كلمة المرور الحالية"
+              value={deletePassword}
+              onChange={(e) => setDeletePassword(e.target.value)}
+              disabled={isDeleting}
+            />
+          ) : (
+            <p className="rounded-xl border border-[#D4AF37]/20 bg-[#09090B] p-3 text-xs text-[#C8C0AA]">
+              سيتم التحقق من جلستك النشطة المرتبطة بحساب Google ({user.email}) على الخادم قبل إتمام
+              الحذف.
+            </p>
+          )}
+
+          <TextInput
+            id="delete-account-confirm-word"
+            label='اكتب كلمة "حذف" للتأكيد النهائي'
+            placeholder="اكتب: حذف"
+            value={deleteConfirmText}
+            onChange={(e) => setDeleteConfirmText(e.target.value)}
+            disabled={isDeleting}
+          />
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setIsDeleteModalOpen(false)}
+              disabled={isDeleting}
+            >
+              تراجع
+            </Button>
+            <Button
+              type="submit"
+              variant="danger"
+              isLoading={isDeleting}
+              disabled={!canConfirmDelete}
+            >
+              تأكيد الحذف النهائي للحساب
+            </Button>
+          </div>
+        </form>
+      </ModalSheet>
     </div>
   );
 };

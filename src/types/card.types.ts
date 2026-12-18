@@ -8,12 +8,18 @@ export type CardTypeId = BuiltInCardTypeId | (string & {});
 
 export type CardStatus =
   | 'unactivated'
+  | 'pending_activation'
   | 'active'
+  | 'user_paused'
   | 'paused'
-  | 'gifted'
+  | 'admin_suspended'
   | 'suspended'
+  | 'deactivated'
+  | 'transferred'
+  | 'relinquished'
   | 'revoked'
   | 'inactive'
+  | 'gifted'
   | (string & {});
 
 export interface CardPrivacySettings {
@@ -33,12 +39,37 @@ export interface VehicleProfile {
   showPhone: boolean;
 }
 
+export interface CarVehicleProfileInput {
+  vehicleLabel: string;
+  vehicleColor: string;
+  plateHint: string;
+  showOwnerName: boolean;
+  showVehicleLabel: boolean;
+  showVehicleColor: boolean;
+  showPlateHint: boolean;
+  showPhone: boolean;
+}
+
+export interface CardReservation {
+  reservationId: string;
+  cardId: string;
+  serialNumber: string;
+  serviceId?: string;
+  serviceCode: string;
+  serviceNameAr?: string;
+  serviceNameEn?: string;
+  reservedUntil?: string | null;
+}
+
 export interface QrCard {
   id: string;
   serialNumber: string;
   type: CardTypeId;
   title: string;
   status: CardStatus;
+  pauseReason?: 'user' | 'admin' | null;
+  pausedByUser?: boolean;
+  isAdminSuspended?: boolean;
   createdAt: string;
   producedAt?: string | null;
   activatedAt?: string | null;
@@ -49,7 +80,7 @@ export interface QrCard {
   serviceNameAr?: string;
   serviceNameEn?: string;
   vehicleProfile?: VehicleProfile | null;
-  /** Indicates whether service-specific data will be configured in a future service schema phase */
+  /** Indicates whether service-specific data is configured or pending */
   serviceSchemaStatus: 'pending_schema' | 'configured';
   settings: CardPrivacySettings;
 }
@@ -58,6 +89,10 @@ export interface CardSummaryMetrics {
   total: number;
   active: number;
   unactivated: number;
+  pendingActivation: number;
+  userPaused: number;
+  adminSuspended: number;
+  deactivated: number;
   paused: number;
   gifted: number;
 }

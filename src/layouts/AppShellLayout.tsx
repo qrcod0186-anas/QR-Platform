@@ -1,14 +1,16 @@
 import React from 'react';
-import { ArrowRight, Settings } from 'lucide-react';
+import { ArrowRight, Bell, Settings } from 'lucide-react';
 import { QrCodMark } from '../assets/QrCodMark';
 import { BottomTabBar } from '../navigation/BottomTabBar';
 import { DesktopSidebar } from '../navigation/DesktopSidebar';
 import { ROUTE_TITLES_AR } from '../navigation/navConfig';
 import type { AppRoute } from '../types/navigation.types';
+import { cn } from '../utils/cn';
 
 interface AppShellLayoutProps {
   currentRoute: AppRoute;
   userName: string;
+  unreadNotificationsCount: number;
   showBackButton?: boolean;
   onBack?: () => void;
   onNavigate: (route: AppRoute) => void;
@@ -19,6 +21,7 @@ interface AppShellLayoutProps {
 export const AppShellLayout: React.FC<AppShellLayoutProps> = ({
   currentRoute,
   userName,
+  unreadNotificationsCount,
   showBackButton = false,
   onBack,
   onNavigate,
@@ -32,6 +35,7 @@ export const AppShellLayout: React.FC<AppShellLayoutProps> = ({
       <DesktopSidebar
         currentRoute={currentRoute}
         userName={userName}
+        unreadNotificationsCount={unreadNotificationsCount}
         onNavigate={onNavigate}
         onSignOut={onSignOut}
       />
@@ -60,7 +64,26 @@ export const AppShellLayout: React.FC<AppShellLayoutProps> = ({
               </h1>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => onNavigate('notifications')}
+                aria-label="الإشعارات"
+                className={cn(
+                  'relative flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl transition-colors cursor-pointer',
+                  currentRoute === 'notifications'
+                    ? 'bg-[#D4AF37]/15 text-[#F3D578]'
+                    : 'text-[#C8C0AA] hover:bg-white/5 hover:text-[#F3D578]'
+                )}
+              >
+                <Bell className="h-5 w-5" />
+                {unreadNotificationsCount > 0 && (
+                  <span className="absolute top-1.5 right-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#D4AF37] px-1 text-[10px] font-extrabold text-[#09090B] tabular-nums">
+                    {unreadNotificationsCount > 9 ? '9+' : unreadNotificationsCount}
+                  </span>
+                )}
+              </button>
+
               <button
                 type="button"
                 onClick={() => onNavigate('settings')}

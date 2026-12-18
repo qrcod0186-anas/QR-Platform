@@ -2,10 +2,19 @@ import React from 'react';
 import { LogOut, RefreshCw } from 'lucide-react';
 import { AlertBanner } from '../components/ui/AlertBanner';
 import { Button } from '../components/ui/Button';
-import { ErrorState, LoadingState } from '../components/ui/StateViews';
+import { SplashScreen } from '../components/ui/SplashScreen';
+import { ErrorState } from '../components/ui/StateViews';
 import { SurfaceCard } from '../components/ui/SurfaceCard';
+import { useAppSettings } from '../hooks/useAppSettings';
+import { useAuth } from '../hooks/useAuth';
+import { useCards } from '../hooks/useCards';
+import { useNavigation } from '../hooks/useNavigation';
+import { useNotifications } from '../hooks/useNotifications';
 import { AppShellLayout } from '../layouts/AppShellLayout';
 import { AuthLayout } from '../layouts/AuthLayout';
+import { NotificationsPage } from '../pages/account/NotificationsPage';
+import { ProfilePage } from '../pages/account/ProfilePage';
+import { SettingsPage } from '../pages/account/SettingsPage';
 import { ForgotPasswordPage } from '../pages/auth/ForgotPasswordPage';
 import { LoginPage } from '../pages/auth/LoginPage';
 import { RegisterPage } from '../pages/auth/RegisterPage';
@@ -14,12 +23,6 @@ import { AddCardPage } from '../pages/cards/AddCardPage';
 import { CardDetailsPage } from '../pages/cards/CardDetailsPage';
 import { MyCardsPage } from '../pages/cards/MyCardsPage';
 import { HomePage } from '../pages/dashboard/HomePage';
-import { ProfilePage } from '../pages/account/ProfilePage';
-import { SettingsPage } from '../pages/account/SettingsPage';
-import { useAppSettings } from '../hooks/useAppSettings';
-import { useAuth } from '../hooks/useAuth';
-import { useCards } from '../hooks/useCards';
-import { useNavigation } from '../hooks/useNavigation';
 import type { AppRoute, AuthRoute } from '../types/navigation.types';
 
 export const AppRouter: React.FC = () => {
@@ -34,10 +37,13 @@ export const AppRouter: React.FC = () => {
     authFeedback,
     clearFeedback,
     restoreSession,
+    refreshProfile,
     attemptSignIn,
+    attemptGoogleSignIn,
     attemptSignUp,
     attemptPasswordReset,
     signOut,
+    clearLocalSessionAfterAccountDeletion,
   } = useAuth();
 
   const {
@@ -49,11 +55,27 @@ export const AppRouter: React.FC = () => {
     reloadCards,
   } = useCards(authMode);
 
+  const {
+    notifications,
+    unreadCount: unreadNotificationsCount,
+    viewState: notificationsViewState,
+    errorMessage: notificationsErrorMessage,
+    migrationRequired: notificationsMigrationRequired,
+    reloadNotifications,
+    markAsRead,
+    markAllAsRead,
+  } = useNotifications(authMode, user?.id);
+
   const { currentRoute, selectedCardId, navigate, openCardDetails, goBack } =
     useNavigation('welcome');
 
   const handleSignOut = async () => {
     await signOut();
+    navigate('welcome');
+  };
+
+  const handleAccountDeleted = async () => {
+    await clearLocalSessionAfterAccountDeletion();
     navigate('welcome');
   };
 
@@ -65,15 +87,9 @@ export const AppRouter: React.FC = () => {
     navigate(route);
   };
 
-  // Never render internal application screens until session state is resolved
+  // Branded QREZA Splash Screen remains strictly until initial session verification resolves
   if (authMode === 'loading') {
-    return (
-      <AuthLayout>
-        <div className="mx-auto w-full max-w-md">
-          <LoadingState message="جارٍ التحقق من حالة الجلسة..." />
-        </div>
-      </AuthLayout>
-    );
+    return <SplashScreen />;
   }
 
   // Non-bypassable gate for inactive/suspended accounts or profile verification errors
@@ -148,6 +164,7 @@ export const AppRouter: React.FC = () => {
             configErrorMessage={configErrorMessage}
             authFeedback={authFeedback}
             onSubmitLogin={attemptSignIn}
+            onGoogleSignIn={attemptGoogleSignIn}
             onNavigateAuth={handleNavigateAuth}
             onClearFeedback={clearFeedback}
           />
@@ -160,6 +177,7 @@ export const AppRouter: React.FC = () => {
             configErrorMessage={configErrorMessage}
             authFeedback={authFeedback}
             onSubmitRegister={attemptSignUp}
+            onGoogleSignIn={attemptGoogleSignIn}
             onNavigateAuth={handleNavigateAuth}
             onClearFeedback={clearFeedback}
           />
@@ -202,6 +220,7 @@ export const AppRouter: React.FC = () => {
     <AppShellLayout
       currentRoute={activeAppRoute}
       userName={user.fullName}
+      unreadNotificationsCount={unreadNotificationsCount}
       showBackButton={activeAppRoute === 'card_details'}
       onBack={goBack}
       onNavigate={handleNavigateApp}
@@ -212,6 +231,7 @@ export const AppRouter: React.FC = () => {
           userName={user.fullName}
           summary={summary}
           cards={cards}
+          unreadNotificationsCount={unreadNotificationsCount}
           viewState={viewState}
           cardsErrorMessage={cardsErrorMessage}
           hideSensitiveSerial={settings.hideSensitivePreviewInList}
@@ -237,6 +257,7 @@ export const AppRouter: React.FC = () => {
         <CardDetailsPage
           card={selectedCard}
           onNavigate={handleNavigateApp}
+          onCardsChanged={reloadCards}
         />
       )}
 
@@ -248,20 +269,38 @@ export const AppRouter: React.FC = () => {
         />
       )}
 
+      {activeAppRoute === 'notifications' && (
+        <NotificationsPage
+          notifications={notifications}
+          unreadCount={unreadNotificationsCount}
+          viewState={notificationsViewState}
+          errorMessage={notificationsErrorMessage}
+          migrationRequired={notificationsMigrationRequired}
+          onReload={reloadNotifications}
+          onMarkAsRead={markAsRead}
+          onMarkAllAsRead={markAllAsRead}
+          onOpenCardDetails={openCardDetails}
+        />
+      )}
+
       {activeAppRoute === 'profile' && (
         <ProfilePage
           user={user}
           summary={summary}
+          unreadNotificationsCount={unreadNotificationsCount}
           onNavigate={handleNavigateApp}
+          onProfileUpdated={refreshProfile}
           onSignOut={() => void handleSignOut()}
         />
       )}
 
       {activeAppRoute === 'settings' && (
         <SettingsPage
+          user={user}
           settings={settings}
           onUpdateSetting={updateSetting}
           onResetSettings={resetSettings}
+          onAccountDeleted={handleAccountDeleted}
         />
       )}
     </AppShellLayout>

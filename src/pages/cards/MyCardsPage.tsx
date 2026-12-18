@@ -4,10 +4,11 @@ import { CardListTile } from '../../components/cards/CardListTile';
 import { Button } from '../../components/ui/Button';
 import { EmptyState, ErrorState, LoadingState } from '../../components/ui/StateViews';
 import { cardServiceRegistry } from '../../services/cards/cardServiceRegistry';
-import type { CardStatus, CardTypeId, QrCard } from '../../types/card.types';
+import type { CardTypeId, QrCard } from '../../types/card.types';
 import type { AppRoute } from '../../types/navigation.types';
 import type { AsyncViewState } from '../../types/ui.types';
 import { cn } from '../../utils/cn';
+import { resolveEffectiveCardStatus } from '../../utils/formatters';
 
 interface MyCardsPageProps {
   cards: QrCard[];
@@ -19,12 +20,21 @@ interface MyCardsPageProps {
   onNavigate: (route: AppRoute) => void;
 }
 
-const STATUS_FILTERS: Array<{ value: 'all' | CardStatus; labelAr: string }> = [
+type StatusFilterKey =
+  | 'all'
+  | 'active'
+  | 'user_paused'
+  | 'admin_suspended'
+  | 'pending_or_unactivated'
+  | 'deactivated';
+
+const STATUS_FILTERS: Array<{ value: StatusFilterKey; labelAr: string }> = [
   { value: 'all', labelAr: 'الكل' },
   { value: 'active', labelAr: 'مفعّل' },
-  { value: 'unactivated', labelAr: 'غير مفعّل' },
-  { value: 'paused', labelAr: 'موقوف' },
-  { value: 'gifted', labelAr: 'مُهدى' },
+  { value: 'user_paused', labelAr: 'موقوف مؤقتًا' },
+  { value: 'admin_suspended', labelAr: 'موقوف إداريًا' },
+  { value: 'pending_or_unactivated', labelAr: 'بانتظار التفعيل' },
+  { value: 'deactivated', labelAr: 'ملغى التفعيل' },
 ];
 
 export const MyCardsPage: React.FC<MyCardsPageProps> = ({
@@ -36,22 +46,50 @@ export const MyCardsPage: React.FC<MyCardsPageProps> = ({
   onSelectCard,
   onNavigate,
 }) => {
-  const [statusFilter, setStatusFilter] = useState<'all' | CardStatus>('all');
+  const [statusFilter, setStatusFilter] = useState<StatusFilterKey>('all');
   const [typeFilter, setTypeFilter] = useState<'all' | CardTypeId>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
   const serviceTypes = cardServiceRegistry.getActiveCatalog();
 
+  const visibleOwnedCards = useMemo(
+    () =>
+      cards.filter((card) => {
+        const eff = resolveEffectiveCardStatus(card);
+        return eff !== 'transferred' && eff !== 'relinquished';
+      }),
+    [cards]
+  );
+
   const filteredCards = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    return cards.filter((card) => {
+    return visibleOwnedCards.filter((card) => {
+      const effectiveStatus = resolveEffectiveCardStatus(card);
+
       if (statusFilter !== 'all') {
-        if (statusFilter === 'paused') {
-          if (card.status !== 'paused' && card.status !== 'suspended') return false;
-        } else if (card.status !== statusFilter) {
+        if (statusFilter === 'user_paused') {
+          if (effectiveStatus !== 'user_paused' && effectiveStatus !== 'paused') return false;
+        } else if (statusFilter === 'admin_suspended') {
+          if (
+            effectiveStatus !== 'admin_suspended' &&
+            effectiveStatus !== 'suspended' &&
+            effectiveStatus !== 'revoked'
+          ) {
+            return false;
+          }
+        } else if (statusFilter === 'pending_or_unactivated') {
+          if (
+            effectiveStatus !== 'unactivated' &&
+            effectiveStatus !== 'inactive' &&
+            effectiveStatus !== 'pending_activation'
+          ) {
+            return false;
+          }
+        } else if (effectiveStatus !== statusFilter) {
           return false;
         }
       }
+
       const normalizedType = card.type === 'car' ? 'vehicle' : card.type;
       if (typeFilter !== 'all' && normalizedType !== typeFilter) return false;
       if (query) {
@@ -61,11 +99,10 @@ export const MyCardsPage: React.FC<MyCardsPageProps> = ({
       }
       return true;
     });
-  }, [cards, statusFilter, typeFilter, searchQuery]);
+  }, [visibleOwnedCards, statusFilter, typeFilter, searchQuery]);
 
   return (
     <div className="space-y-5">
-      {/* Header & Add Card CTA */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="space-y-0.5">
           <h2 className="text-lg font-extrabold text-[#F3D578]">
@@ -93,7 +130,6 @@ export const MyCardsPage: React.FC<MyCardsPageProps> = ({
         </div>
       </div>
 
-      {/* Search & Filters */}
       <div className="grid gap-3 md:grid-cols-12">
         <div className="relative md:col-span-7">
           <Search
@@ -127,7 +163,6 @@ export const MyCardsPage: React.FC<MyCardsPageProps> = ({
         </div>
       </div>
 
-      {/* Interactive Status Filter Tabs */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div
           role="tablist"
@@ -157,7 +192,6 @@ export const MyCardsPage: React.FC<MyCardsPageProps> = ({
         </div>
       </div>
 
-      {/* Main Content Area by View State */}
       {viewState === 'loading' ? (
         <LoadingState message="جارٍ استرجاع قائمة الكروت..." />
       ) : viewState === 'error' ? (
@@ -173,18 +207,22 @@ export const MyCardsPage: React.FC<MyCardsPageProps> = ({
       ) : viewState === 'empty' || filteredCards.length === 0 ? (
         <EmptyState
           title={
-            cards.length === 0 || viewState === 'empty'
+            visibleOwnedCards.length === 0 || viewState === 'empty'
               ? 'لا توجد كروت مفعّلة في حسابك حاليًا'
               : 'لا توجد نتائج مطابقة'
           }
           description={
-            cards.length === 0 || viewState === 'empty'
+            visibleOwnedCards.length === 0 || viewState === 'empty'
               ? 'عند تفعيل كارت QR جديد على حسابك سيظهر في هذه القائمة.'
               : 'جرّب تغيير معايير البحث أو إزالة التصفية لعرض جميع الكروت.'
           }
-          actionLabel={cards.length === 0 || viewState === 'empty' ? 'إضافة كارت جديد' : 'إعادة ضبط التصفية'}
+          actionLabel={
+            visibleOwnedCards.length === 0 || viewState === 'empty'
+              ? 'إضافة كارت جديد'
+              : 'إعادة ضبط التصفية'
+          }
           onAction={() => {
-            if (cards.length === 0 || viewState === 'empty') {
+            if (visibleOwnedCards.length === 0 || viewState === 'empty') {
               onNavigate('add_card');
             } else {
               setStatusFilter('all');

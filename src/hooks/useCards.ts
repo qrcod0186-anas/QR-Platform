@@ -3,6 +3,7 @@ import { databaseService } from '../services/database/databaseService';
 import type { CardSummaryMetrics, QrCard } from '../types/card.types';
 import type { AsyncViewState } from '../types/ui.types';
 import type { AuthMode } from '../types/user.types';
+import { resolveEffectiveCardStatus } from '../utils/formatters';
 
 export function useCards(authMode: AuthMode) {
   const [cards, setCards] = useState<QrCard[]>([]);
@@ -15,7 +16,9 @@ export function useCards(authMode: AuthMode) {
 
     const result = await databaseService.fetchOwnedCards();
     if (result.ok) {
-      const nextCards = result.data ?? [];
+      const nextCards = (result.data ?? []).filter(
+        (c) => c.status !== 'transferred' && c.status !== 'relinquished'
+      );
       setCards(nextCards);
       setViewState(nextCards.length === 0 ? 'empty' : 'ready');
       return true;
@@ -41,19 +44,45 @@ export function useCards(authMode: AuthMode) {
   const summary: CardSummaryMetrics = useMemo(() => {
     return cards.reduce<CardSummaryMetrics>(
       (acc, card) => {
+        const effective = resolveEffectiveCardStatus(card);
+        if (effective === 'transferred' || effective === 'relinquished') {
+          return acc;
+        }
         acc.total += 1;
-        if (card.status === 'active') {
+
+        if (effective === 'active') {
           acc.active += 1;
-        } else if (card.status === 'unactivated' || card.status === 'inactive') {
+        } else if (effective === 'pending_activation') {
+          acc.pendingActivation += 1;
           acc.unactivated += 1;
-        } else if (card.status === 'gifted') {
+        } else if (effective === 'unactivated' || effective === 'inactive') {
+          acc.unactivated += 1;
+        } else if (effective === 'user_paused' || effective === 'paused') {
+          acc.userPaused += 1;
+          acc.paused += 1;
+        } else if (effective === 'admin_suspended' || effective === 'suspended' || effective === 'revoked') {
+          acc.adminSuspended += 1;
+          acc.paused += 1;
+        } else if (effective === 'deactivated') {
+          acc.deactivated += 1;
+        } else if (effective === 'gifted') {
           acc.gifted += 1;
         } else {
           acc.paused += 1;
         }
         return acc;
       },
-      { total: 0, active: 0, unactivated: 0, paused: 0, gifted: 0 }
+      {
+        total: 0,
+        active: 0,
+        unactivated: 0,
+        pendingActivation: 0,
+        userPaused: 0,
+        adminSuspended: 0,
+        deactivated: 0,
+        paused: 0,
+        gifted: 0,
+      }
     );
   }, [cards]);
 

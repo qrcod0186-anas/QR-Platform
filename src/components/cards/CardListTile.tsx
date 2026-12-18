@@ -6,12 +6,17 @@ import {
   Clock,
   Gift,
   PauseCircle,
+  PowerOff,
   ShieldOff,
 } from 'lucide-react';
 import { cardServiceRegistry } from '../../services/cards/cardServiceRegistry';
 import type { CardStatus, QrCard } from '../../types/card.types';
 import { cn } from '../../utils/cn';
-import { formatArabicDate, getCardStatusMeta } from '../../utils/formatters';
+import {
+  formatArabicDate,
+  getCardStatusMeta,
+  resolveEffectiveCardStatus,
+} from '../../utils/formatters';
 import { CardTypeIcon } from './CardTypeIcon';
 
 interface CardListTileProps {
@@ -24,13 +29,18 @@ function StatusGlyph({ status }: { status: CardStatus }) {
   switch (status) {
     case 'active':
       return <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
+    case 'pending_activation':
     case 'unactivated':
     case 'inactive':
       return <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
+    case 'user_paused':
     case 'paused':
       return <PauseCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
+    case 'admin_suspended':
     case 'suspended':
       return <ShieldOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
+    case 'deactivated':
+      return <PowerOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
     case 'revoked':
       return <Ban className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
     case 'gifted':
@@ -47,7 +57,8 @@ export const CardListTile: React.FC<CardListTileProps> = ({
 }) => {
   const serviceDef = cardServiceRegistry.getByType(card.type);
   const serviceTitle = card.serviceNameAr ?? serviceDef.titleAr;
-  const statusMeta = getCardStatusMeta(card.status);
+  const effectiveStatus = resolveEffectiveCardStatus(card);
+  const statusMeta = getCardStatusMeta(effectiveStatus, card.pauseReason);
 
   return (
     <button
@@ -77,7 +88,7 @@ export const CardListTile: React.FC<CardListTileProps> = ({
             <span className="text-[#C8C0AA]">{serviceTitle}</span>
             <span aria-hidden="true">·</span>
             <span className={cn('inline-flex items-center gap-1 font-semibold', statusMeta.textClass)}>
-              <StatusGlyph status={card.status} />
+              <StatusGlyph status={effectiveStatus} />
               <span>{statusMeta.labelAr}</span>
             </span>
             <span aria-hidden="true">·</span>

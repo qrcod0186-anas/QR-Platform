@@ -11,10 +11,14 @@ export interface UserProfile {
   id: string;
   fullName: string;
   email: string;
+  pendingEmail?: string | null;
   phone: string;
+  pendingPhone?: string | null;
   phoneSource?: 'profile' | 'metadata_temp' | 'none';
+  avatarUrl?: string | null;
   city?: string;
   accountStatus: AccountStatus;
+  authProvider?: 'email' | 'google' | string;
   createdAt: string;
 }
 

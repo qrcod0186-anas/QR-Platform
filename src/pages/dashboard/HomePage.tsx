@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowLeft, Plus, QrCode } from 'lucide-react';
+import { ArrowLeft, Bell, Plus, QrCode, User } from 'lucide-react';
 import { CardListTile } from '../../components/cards/CardListTile';
 import { CardTypeIcon } from '../../components/cards/CardTypeIcon';
 import { AlertBanner } from '../../components/ui/AlertBanner';
@@ -16,6 +16,7 @@ interface HomePageProps {
   userName: string;
   summary: CardSummaryMetrics;
   cards: QrCard[];
+  unreadNotificationsCount: number;
   viewState: AsyncViewState;
   cardsErrorMessage: string | null;
   hideSensitiveSerial: boolean;
@@ -28,6 +29,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   userName,
   summary,
   cards,
+  unreadNotificationsCount,
   viewState,
   cardsErrorMessage,
   hideSensitiveSerial,
@@ -40,21 +42,21 @@ export const HomePage: React.FC<HomePageProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Greeting & Primary Action */}
+      {/* Greeting & Primary Actions */}
       <SurfaceCard padding="lg" className="flex flex-col justify-between gap-5 sm:flex-row sm:items-center">
         <div className="space-y-1.5">
           <p className="text-xs font-semibold text-[#D4AF37]">
-            حساب موحد لإدارة الكروت
+            حساب موحد لإدارة كروت QREZA
           </p>
           <h2 className="text-xl font-extrabold text-[#F3D578] sm:text-2xl">
             مرحبًا، {userName}
           </h2>
           <p className="max-w-xl text-sm leading-relaxed text-[#C8C0AA]">
-            يمكنك متابعة حالة كروتك المطبوعة أو إضافة كارت جديد عبر مسح رمز QR الخاص به.
+            أضف كرتك عبر مسح QR، وعدّل بيانات المركبة، وتابع التنبيهات وحالة كل كارت بوضوح.
           </p>
         </div>
 
-        <div className="flex shrink-0 flex-col gap-2.5 sm:flex-row">
+        <div className="flex shrink-0 flex-wrap gap-2.5">
           <Button
             size="lg"
             onClick={() => onNavigate('add_card')}
@@ -89,17 +91,62 @@ export const HomePage: React.FC<HomePageProps> = ({
         </SurfaceCard>
 
         <SurfaceCard padding="sm" tone="gold" className="space-y-1">
-          <p className="text-xs font-semibold text-[#F3D578]">بانتظار التفعيل</p>
+          <p className="text-xs font-semibold text-[#F3D578]">موقوفة مؤقتًا</p>
           <p className="text-2xl font-extrabold text-[#F5E6B8] tabular-nums">
-            {summary.unactivated}
+            {summary.userPaused}
           </p>
         </SurfaceCard>
 
         <SurfaceCard padding="sm" tone="indigo" className="space-y-1">
-          <p className="text-xs font-semibold text-indigo-300">مُهداة / موقوفة</p>
+          <p className="text-xs font-semibold text-indigo-300">بانتظار / متوقفة</p>
           <p className="text-2xl font-extrabold text-indigo-200 tabular-nums">
-            {summary.gifted + summary.paused}
+            {summary.unactivated + summary.adminSuspended + summary.deactivated + summary.gifted}
           </p>
+        </SurfaceCard>
+      </section>
+
+      {/* Quick Access Strip for Notifications & Profile */}
+      <section aria-label="اختصارات سريعة" className="grid gap-3 sm:grid-cols-2">
+        <SurfaceCard
+          padding="sm"
+          className="flex items-center justify-between gap-3 cursor-pointer transition-colors hover:border-[#D4AF37]/50"
+          onClick={() => onNavigate('notifications')}
+        >
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#D4AF37]/30 bg-[#D4AF37]/15 text-[#F3D578]">
+              <Bell className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <div>
+              <p className="text-sm font-bold text-[#F5F0E1]">الإشعارات والتنبيهات</p>
+              <p className="text-xs text-[#A69E88]">
+                {unreadNotificationsCount > 0
+                  ? `لديك ${unreadNotificationsCount} إشعار غير مقروء`
+                  : 'مراجعة إشعارات النظام والكروت'}
+              </p>
+            </div>
+          </div>
+          {unreadNotificationsCount > 0 && (
+            <span className="flex h-6 min-w-[24px] items-center justify-center rounded-full bg-[#D4AF37] px-2 text-xs font-extrabold text-[#09090B] tabular-nums">
+              {unreadNotificationsCount}
+            </span>
+          )}
+        </SurfaceCard>
+
+        <SurfaceCard
+          padding="sm"
+          className="flex items-center justify-between gap-3 cursor-pointer transition-colors hover:border-[#D4AF37]/50"
+          onClick={() => onNavigate('profile')}
+        >
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#D4AF37]/30 bg-[#D4AF37]/15 text-[#F3D578]">
+              <User className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <div>
+              <p className="text-sm font-bold text-[#F5F0E1]">إدارة الملف الشخصي</p>
+              <p className="text-xs text-[#A69E88]">تحديث الاسم أو رقم الجوال أو البريد</p>
+            </div>
+          </div>
+          <ArrowLeft className="h-4 w-4 text-[#D4AF37]" aria-hidden="true" />
         </SurfaceCard>
       </section>
 

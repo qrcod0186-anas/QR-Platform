@@ -3,7 +3,7 @@ import type { AppRoute } from '../types/navigation.types';
 export interface NavItemConfig {
   route: AppRoute;
   labelAr: string;
-  iconKey: 'home' | 'cards' | 'scan' | 'profile' | 'settings';
+  iconKey: 'home' | 'cards' | 'scan' | 'notifications' | 'profile' | 'settings';
   showInBottomTab: boolean;
 }
 
@@ -27,6 +27,12 @@ export const PRIMARY_NAV_ITEMS: NavItemConfig[] = [
     showInBottomTab: true,
   },
   {
+    route: 'notifications',
+    labelAr: 'الإشعارات',
+    iconKey: 'notifications',
+    showInBottomTab: false,
+  },
+  {
     route: 'profile',
     labelAr: 'الحساب',
     iconKey: 'profile',
@@ -45,6 +51,7 @@ export const ROUTE_TITLES_AR: Record<AppRoute, string> = {
   my_cards: 'كروتي',
   card_details: 'تفاصيل الكارت',
   add_card: 'إضافة كارت',
+  notifications: 'الإشعارات',
   profile: 'الملف الشخصي',
   settings: 'الإعدادات',
 };

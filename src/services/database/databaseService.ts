@@ -1,5 +1,10 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
-import type { CardStatus, QrCard, VehicleProfile } from '../../types/card.types';
+import type {
+  CardReservation,
+  CardStatus,
+  CarVehicleProfileInput,
+  QrCard,
+  VehicleProfile,
+} from '../../types/card.types';
 import type { DatabaseServicePort, ServiceErrorCode, ServiceResult } from '../../types/service.types';
 import { extractQrToken } from '../../utils/validators';
 import { supabase, supabaseConfigStatus } from '../supabase/supabaseClient';
@@ -20,6 +25,9 @@ interface RpcMyCardRow {
   id?: unknown;
   serial_number?: unknown;
   status?: unknown;
+  pause_reason?: unknown;
+  paused_by_user?: unknown;
+  is_admin_suspended?: unknown;
   produced_at?: unknown;
   activated_at?: unknown;
   service_id?: unknown;
@@ -56,6 +64,17 @@ function isNetworkErrorMessage(message: string): boolean {
   );
 }
 
+function isMissingRpcError(codeRaw: string | undefined, messageRaw: string | undefined): boolean {
+  const code = (codeRaw ?? '').toUpperCase();
+  const message = (messageRaw ?? '').toLowerCase();
+  return (
+    code === '42883' ||
+    code === 'PGRST202' ||
+    message.includes('could not find the function') ||
+    (message.includes('function') && message.includes('does not exist'))
+  );
+}
+
 function parseVehicleProfile(raw: unknown): VehicleProfile | null {
   if (raw === null || raw === undefined || !isPlainRecord(raw)) {
     return null;
@@ -74,7 +93,7 @@ function parseVehicleProfile(raw: unknown): VehicleProfile | null {
   };
 }
 
-function mapRpcRowToQrCard(raw: unknown): QrCard | null {
+export function mapRpcRowToQrCard(raw: unknown): QrCard | null {
   if (!isPlainRecord(raw)) {
     return null;
   }
@@ -96,6 +115,18 @@ function mapRpcRowToQrCard(raw: unknown): QrCard | null {
   const activatedAt = asNullableString(row.activated_at);
   const vehicleProfile = parseVehicleProfile(row.vehicle_profile);
 
+  const pauseReasonRaw = asNullableString(row.pause_reason);
+  const pauseReason: 'user' | 'admin' | null =
+    pauseReasonRaw === 'user' || pauseReasonRaw === 'admin' ? pauseReasonRaw : null;
+  const pausedByUser = asBoolean(
+    row.paused_by_user,
+    rawStatus === 'user_paused' || pauseReason === 'user'
+  );
+  const isAdminSuspended = asBoolean(
+    row.is_admin_suspended,
+    rawStatus === 'admin_suspended' || pauseReason === 'admin'
+  );
+
   const normalizedType = serviceCode === 'car' ? 'vehicle' : serviceCode;
   const cardTitle =
     vehicleProfile?.vehicleLabel ?? serviceNameAr ?? serviceNameEn ?? `كارت ${serialNumber}`;
@@ -108,6 +139,9 @@ function mapRpcRowToQrCard(raw: unknown): QrCard | null {
     type: normalizedType,
     title: cardTitle,
     status: rawStatus as CardStatus,
+    pauseReason,
+    pausedByUser,
+    isAdminSuspended,
     createdAt,
     producedAt,
     activatedAt,
@@ -125,9 +159,10 @@ function mapRpcRowToQrCard(raw: unknown): QrCard | null {
   };
 }
 
-function mapActivateRpcFailure(
+function mapRpcError(
   errorCodeRaw: string | undefined,
-  messageRaw: string | undefined
+  messageRaw: string | undefined,
+  contextLabel: string
 ): { errorCode: ServiceErrorCode; message: string } {
   const code = (errorCodeRaw ?? '').toUpperCase();
   const message = (messageRaw ?? '').toLowerCase();
@@ -135,7 +170,15 @@ function mapActivateRpcFailure(
   if (isNetworkErrorMessage(message)) {
     return {
       errorCode: 'NETWORK_ERROR',
-      message: 'تعذر الاتصال بالخادم لتفعيل الكارت. تحقق من اتصال الإنترنت وحاول مرة أخرى.',
+      message: `تعذر الاتصال بالخادم أثناء ${contextLabel}. تحقق من اتصال الإنترنت وحاول مرة أخرى.`,
+    };
+  }
+
+  if (isMissingRpcError(errorCodeRaw, messageRaw)) {
+    return {
+      errorCode: 'MIGRATION_REQUIRED',
+      message:
+        'هذه العملية تتطلب تطبيق ملف التحديثات البرمجية (SQL Migration) على مشروع Supabase DEV أولًا.',
     };
   }
 
@@ -149,7 +192,7 @@ function mapActivateRpcFailure(
   ) {
     return {
       errorCode: 'UNAUTHENTICATED',
-      message: 'يجب تسجيل الدخول بحساب صالح أولًا قبل تفعيل الكارت.',
+      message: 'يجب تسجيل الدخول بحساب صالح أولًا قبل إتمام هذه العملية.',
     };
   }
 
@@ -163,7 +206,43 @@ function mapActivateRpcFailure(
   ) {
     return {
       errorCode: 'ACCOUNT_INACTIVE',
-      message: 'حسابك غير نشط حاليًا. لا يمكن تفعيل الكروت إلا من حساب نشط.',
+      message: 'حسابك غير نشط حاليًا. لا يمكن تنفيذ هذه العملية إلا من حساب نشط.',
+    };
+  }
+
+  if (
+    message.includes('admin_suspended') ||
+    message.includes('admin suspended') ||
+    message.includes('suspended by admin') ||
+    message.includes('cannot resume admin')
+  ) {
+    return {
+      errorCode: 'RPC_ACCESS_DENIED',
+      message: 'هذا الكارت موقوف إداريًا ولا يمكن إعادة تنشيطه من تطبيق المستخدم.',
+    };
+  }
+
+  if (
+    message.includes('reservation_expired') ||
+    message.includes('reservation expired') ||
+    message.includes('expired')
+  ) {
+    return {
+      errorCode: 'RESERVATION_EXPIRED',
+      message: 'انتهت مهلة حجز التفعيل المؤقت لهذا الكارت. يرجى إعادة مسح رمز QR للبدء من جديد.',
+    };
+  }
+
+  if (
+    message.includes('reservation_conflict') ||
+    message.includes('reserved by another') ||
+    message.includes('reserved_by_another') ||
+    message.includes('currently reserved') ||
+    message.includes('pending_activation')
+  ) {
+    return {
+      errorCode: 'RESERVATION_CONFLICT',
+      message: 'هذا الكارت محجوز حاليًا لتفعيل آخر قيد الإتمام. يرجى المحاولة لاحقًا أو التأكد من الكارت.',
     };
   }
 
@@ -171,11 +250,13 @@ function mapActivateRpcFailure(
     code === '42501' ||
     message.includes('permission denied') ||
     message.includes('insufficient_privilege') ||
-    message.includes('row-level security')
+    message.includes('row-level security') ||
+    message.includes('not owner') ||
+    message.includes('ownership')
   ) {
     return {
       errorCode: 'RPC_ACCESS_DENIED',
-      message: 'رفض الخادم تنفيذ التفعيل بسبب صلاحيات الحساب أو السياسات الأمنية.',
+      message: 'رفض الخادم تنفيذ العملية بسبب صلاحيات الحساب أو عدم تحقق ملكية الكارت.',
     };
   }
 
@@ -189,13 +270,14 @@ function mapActivateRpcFailure(
     message.includes('unavailable') ||
     message.includes('cannot be activated') ||
     message.includes('revoked') ||
-    message.includes('suspended') ||
+    message.includes('transferred') ||
+    message.includes('relinquished') ||
     message.includes('gifted') ||
     code === '23505'
   ) {
     return {
       errorCode: 'CARD_UNAVAILABLE',
-      message: 'هذا الكارت غير متاح للتفعيل أو تم تفعيله مسبقًا.',
+      message: 'هذا الكارت غير متاح للتفعيل أو تم تفعيله أو نقله مسبقًا.',
     };
   }
 
@@ -215,13 +297,24 @@ function mapActivateRpcFailure(
     };
   }
 
+  if (
+    message.includes('vehicle_label') ||
+    message.includes('invalid_input') ||
+    message.includes('required')
+  ) {
+    return {
+      errorCode: 'INVALID_INPUT',
+      message: 'بيانات الخدمة المدخلة غير مكتملة أو غير صالحة. يرجى مراجعة الحقول والمحاولة مجددًا.',
+    };
+  }
+
   return {
     errorCode: 'RPC_ERROR',
-    message: 'تعذر تفعيل الكارت عبر الخادم حاليًا. يرجى التحقق من الرمز والمحاولة مرة أخرى.',
+    message: `تعذر إتمام ${contextLabel} عبر الخادم حاليًا. يرجى المحاولة مرة أخرى.`,
   };
 }
 
-export interface ActivateCardClientLike {
+export interface DatabaseRpcClientLike {
   auth: {
     getUser: () => Promise<{
       data: { user: { id: string } | null };
@@ -237,16 +330,89 @@ export interface ActivateCardClientLike {
   }>;
 }
 
-/**
- * Core QR activation workflow invoking `public.activate_card_by_qr(p_qr_token)`.
- * Exported for deterministic unit testing as well as production usage.
- * Never logs or echoes the raw QR token.
- */
-export async function executeActivateCardByQrToken(
-  client: ActivateCardClientLike | null,
-  rawQrInput: string,
-  fetchOwnedCardsFn: () => Promise<ServiceResult<QrCard[]>>
-): Promise<ServiceResult<QrCard>> {
+export function validateCarVehicleProfileInput(
+  input: CarVehicleProfileInput
+): ServiceResult<CarVehicleProfileInput> {
+  const vehicleLabel = input.vehicleLabel.trim();
+  const vehicleColor = input.vehicleColor.trim();
+  const plateHint = input.plateHint.trim();
+
+  if (vehicleLabel.length < 2) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: 'اسم أو وصف المركبة مطلوب (حرفان على الأقل).',
+    };
+  }
+  if (vehicleLabel.length > 80) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: 'اسم أو وصف المركبة يجب ألا يتجاوز 80 حرفًا.',
+    };
+  }
+  if (vehicleColor.length > 40) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: 'لون المركبة يجب ألا يتجاوز 40 حرفًا.',
+    };
+  }
+  if (plateHint.length > 24) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: 'تلميح اللوحة يجب ألا يتجاوز 24 حرفًا.',
+    };
+  }
+
+  return {
+    ok: true,
+    data: {
+      vehicleLabel,
+      vehicleColor,
+      plateHint,
+      showOwnerName: Boolean(input.showOwnerName),
+      showVehicleLabel: Boolean(input.showVehicleLabel),
+      showVehicleColor: Boolean(input.showVehicleColor),
+      showPlateHint: Boolean(input.showPlateHint),
+      showPhone: Boolean(input.showPhone),
+    },
+    message: 'بيانات المركبة صالحة.',
+  };
+}
+
+function unwrapRpcPayload(data: unknown): Record<string, unknown> | null {
+  if (data === null || data === undefined) {
+    return null;
+  }
+  const first = Array.isArray(data) ? data[0] : data;
+  return isPlainRecord(first) ? first : null;
+}
+
+function extractFailureFromPayload(
+  unwrapped: Record<string, unknown>,
+  contextLabel: string
+): { errorCode: ServiceErrorCode; message: string } | null {
+  if (unwrapped.ok === false || unwrapped.success === false) {
+    const serverReason =
+      asNullableString(unwrapped.error) ??
+      asNullableString(unwrapped.code) ??
+      asNullableString(unwrapped.reason) ??
+      asNullableString(unwrapped.message) ??
+      '';
+    return mapRpcError(
+      asNullableString(unwrapped.error_code) ?? undefined,
+      serverReason,
+      contextLabel
+    );
+  }
+  return null;
+}
+
+async function ensureAuthenticatedRpcClient(
+  client: DatabaseRpcClientLike | null
+): Promise<ServiceResult<{ userId: string }>> {
   if (!client) {
     return {
       ok: false,
@@ -254,15 +420,6 @@ export async function executeActivateCardByQrToken(
       message:
         supabaseConfigStatus.message ??
         'إعدادات الاتصال بقاعدة بيانات Supabase غير مكتملة.',
-    };
-  }
-
-  const parsedToken = extractQrToken(rawQrInput);
-  if (!parsedToken.ok) {
-    return {
-      ok: false,
-      errorCode: 'INVALID_INPUT',
-      message: parsedToken.message,
     };
   }
 
@@ -279,58 +436,257 @@ export async function executeActivateCardByQrToken(
       return {
         ok: false,
         errorCode: 'UNAUTHENTICATED',
-        message: 'يجب تسجيل الدخول بحساب نشط أولًا لتفعيل الكارت.',
+        message: 'يجب تسجيل الدخول بحساب نشط أولًا لتنفيذ هذه العملية.',
       };
     }
 
-    const { data, error } = await client.rpc('activate_card_by_qr', {
+    return {
+      ok: true,
+      data: { userId: userData.user.id },
+      message: 'تم التحقق من الجلسة.',
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    return {
+      ok: false,
+      errorCode: isNetworkErrorMessage(msg) ? 'NETWORK_ERROR' : 'UNAUTHENTICATED',
+      message: 'تعذر التحقق من الجلسة الحالية. يرجى المحاولة مرة أخرى.',
+    };
+  }
+}
+
+/**
+ * Step 1 of two-step QR activation: reserves an unactivated/deactivated card via QR token
+ * without prematurely marking it `active`.
+ * Never logs or echoes raw QR token.
+ */
+export async function executeReserveCardByQrToken(
+  client: DatabaseRpcClientLike | null,
+  rawQrInput: string
+): Promise<ServiceResult<CardReservation>> {
+  const authCheck = await ensureAuthenticatedRpcClient(client);
+  if (!authCheck.ok || !client) {
+    return {
+      ok: false,
+      errorCode: authCheck.errorCode,
+      message: authCheck.message,
+    };
+  }
+
+  const parsedToken = extractQrToken(rawQrInput);
+  if (!parsedToken.ok) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: parsedToken.message,
+    };
+  }
+
+  try {
+    const { data, error } = await client.rpc('reserve_card_for_activation', {
       p_qr_token: parsedToken.token,
     });
 
     if (error) {
-      console.error('[databaseService] activate_card_by_qr RPC failed', {
+      console.error('[databaseService] reserve_card_for_activation RPC failed', {
         code: error.code ?? 'UNKNOWN',
       });
-      const mappedError = mapActivateRpcFailure(error.code, error.message);
-      return {
-        ok: false,
-        errorCode: mappedError.errorCode,
-        message: mappedError.message,
-      };
-    }
-
-    if (data === null || data === undefined) {
-      return {
-        ok: false,
-        errorCode: 'RPC_INVALID_RESPONSE',
-        message: 'لم يؤكد الخادم تفعيل الكارت (استجابة فارغة غير متوقعة).',
-      };
-    }
-
-    const unwrapped = Array.isArray(data) ? data[0] : data;
-    if (!isPlainRecord(unwrapped)) {
-      return {
-        ok: false,
-        errorCode: 'RPC_INVALID_RESPONSE',
-        message: 'استجابة غير متوقعة من الخادم أثناء تفعيل الكارت.',
-      };
-    }
-
-    if (unwrapped.ok === false || unwrapped.success === false || unwrapped.activated === false) {
-      const serverReason =
-        asNullableString(unwrapped.error) ??
-        asNullableString(unwrapped.code) ??
-        asNullableString(unwrapped.reason) ??
-        asNullableString(unwrapped.message) ??
-        '';
-      const mapped = mapActivateRpcFailure(
-        asNullableString(unwrapped.error_code) ?? undefined,
-        serverReason
-      );
+      const mapped = mapRpcError(error.code, error.message, 'حجز الكارت للتفعيل');
       return {
         ok: false,
         errorCode: mapped.errorCode,
         message: mapped.message,
+      };
+    }
+
+    const unwrapped = unwrapRpcPayload(data);
+    if (!unwrapped) {
+      return {
+        ok: false,
+        errorCode: 'RPC_INVALID_RESPONSE',
+        message: 'لم يؤكد الخادم حجز الكارت للتفعيل (استجابة فارغة).',
+      };
+    }
+
+    const payloadError = extractFailureFromPayload(unwrapped, 'حجز الكارت للتفعيل');
+    if (payloadError) {
+      return {
+        ok: false,
+        errorCode: payloadError.errorCode,
+        message: payloadError.message,
+      };
+    }
+
+    const candidate = isPlainRecord(unwrapped.reservation)
+      ? unwrapped.reservation
+      : isPlainRecord(unwrapped.data)
+        ? unwrapped.data
+        : unwrapped;
+
+    const cardId = asNonEmptyString(candidate.card_id) ?? asNonEmptyString(candidate.id);
+    const reservationId =
+      asNonEmptyString(candidate.reservation_id) ??
+      asNonEmptyString(candidate.lock_id) ??
+      cardId;
+    const serialNumber = asNonEmptyString(candidate.serial_number);
+    const serviceCode = asNonEmptyString(candidate.service_code);
+
+    if (!cardId || !reservationId || !serialNumber || !serviceCode) {
+      return {
+        ok: false,
+        errorCode: 'RPC_INVALID_RESPONSE',
+        message: 'بيانات حجز الكارت المستلمة من الخادم غير مكتملة.',
+      };
+    }
+
+    return {
+      ok: true,
+      data: {
+        reservationId,
+        cardId,
+        serialNumber,
+        serviceId: asNullableString(candidate.service_id) ?? undefined,
+        serviceCode,
+        serviceNameAr: asNullableString(candidate.service_name_ar) ?? undefined,
+        serviceNameEn: asNullableString(candidate.service_name_en) ?? undefined,
+        reservedUntil: asNullableString(candidate.reserved_until),
+      },
+      message: 'تم التحقق من الكارت وحجزه مؤقتًا. أكمل بيانات الخدمة لإتمام التفعيل.',
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    console.error('[databaseService] Unexpected exception in reserve_card_for_activation', {
+      type: err instanceof Error ? err.name : 'UnknownError',
+    });
+    return {
+      ok: false,
+      errorCode: isNetworkErrorMessage(msg) ? 'NETWORK_ERROR' : 'RPC_ERROR',
+      message: isNetworkErrorMessage(msg)
+        ? 'تعذر الاتصال بالخادم للتحقق من رمز QR. تحقق من اتصال الإنترنت.'
+        : 'حدث خطأ غير متوقع أثناء فحص الكارت. يرجى المحاولة مرة أخرى.',
+    };
+  }
+}
+
+export async function executeReleaseCardReservation(
+  client: DatabaseRpcClientLike | null,
+  cardId: string,
+  reservationId: string
+): Promise<ServiceResult<void>> {
+  const authCheck = await ensureAuthenticatedRpcClient(client);
+  if (!authCheck.ok || !client) {
+    return {
+      ok: false,
+      errorCode: authCheck.errorCode,
+      message: authCheck.message,
+    };
+  }
+
+  try {
+    const { error } = await client.rpc('release_card_reservation', {
+      p_card_id: cardId,
+      p_reservation_id: reservationId,
+    });
+
+    if (error) {
+      const mapped = mapRpcError(error.code, error.message, 'إلغاء حجز التفعيل');
+      return {
+        ok: false,
+        errorCode: mapped.errorCode,
+        message: mapped.message,
+      };
+    }
+
+    return {
+      ok: true,
+      message: 'تم تحرير الحجز المؤقت للكارت.',
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    return {
+      ok: false,
+      errorCode: isNetworkErrorMessage(msg) ? 'NETWORK_ERROR' : 'RPC_ERROR',
+      message: 'تعذر تحرير الحجز المؤقت حاليًا.',
+    };
+  }
+}
+
+/**
+ * Step 2 of two-step QR activation for `service_code === 'car'`:
+ * Saves required vehicle profile atomically and marks the card `active`.
+ * Card remains unactivated if validation or DB save fails.
+ */
+export async function executeCompleteCarCardActivation(
+  client: DatabaseRpcClientLike | null,
+  cardId: string,
+  reservationId: string,
+  profileInput: CarVehicleProfileInput,
+  fetchOwnedCardsFn: () => Promise<ServiceResult<QrCard[]>>
+): Promise<ServiceResult<QrCard>> {
+  const validated = validateCarVehicleProfileInput(profileInput);
+  if (!validated.ok || !validated.data) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: validated.message,
+    };
+  }
+
+  const authCheck = await ensureAuthenticatedRpcClient(client);
+  if (!authCheck.ok || !client) {
+    return {
+      ok: false,
+      errorCode: authCheck.errorCode,
+      message: authCheck.message,
+    };
+  }
+
+  const profile = validated.data;
+
+  try {
+    const { data, error } = await client.rpc('complete_card_activation_car', {
+      p_card_id: cardId,
+      p_reservation_id: reservationId,
+      p_vehicle_label: profile.vehicleLabel,
+      p_vehicle_color: profile.vehicleColor || null,
+      p_plate_hint: profile.plateHint || null,
+      p_show_owner_name: profile.showOwnerName,
+      p_show_vehicle_label: profile.showVehicleLabel,
+      p_show_vehicle_color: profile.showVehicleColor,
+      p_show_plate_hint: profile.showPlateHint,
+      p_show_phone: profile.showPhone,
+    });
+
+    if (error) {
+      console.error('[databaseService] complete_card_activation_car RPC failed', {
+        code: error.code ?? 'UNKNOWN',
+      });
+      const mapped = mapRpcError(error.code, error.message, 'حفظ بيانات المركبة وتفعيل الكارت');
+      return {
+        ok: false,
+        errorCode: mapped.errorCode,
+        message: mapped.message,
+      };
+    }
+
+    const unwrapped = unwrapRpcPayload(data);
+    if (!unwrapped) {
+      return {
+        ok: false,
+        errorCode: 'RPC_INVALID_RESPONSE',
+        message: 'لم يؤكد الخادم إتمام التفعيل وحفظ بيانات المركبة.',
+      };
+    }
+
+    const payloadError = extractFailureFromPayload(
+      unwrapped,
+      'حفظ بيانات المركبة وتفعيل الكارت'
+    );
+    if (payloadError) {
+      return {
+        ok: false,
+        errorCode: payloadError.errorCode,
+        message: payloadError.message,
       };
     }
 
@@ -346,13 +702,13 @@ export async function executeActivateCardByQrToken(
         return {
           ok: false,
           errorCode: 'CARD_UNAVAILABLE',
-          message: 'تم رفض التفعيل لأن حالة الكارت ليست نشطة.',
+          message: 'لم تتحول حالة الكارت إلى مفعّل بعد حفظ البيانات.',
         };
       }
       return {
         ok: true,
         data: mappedDirectCard,
-        message: 'تم تفعيل الكارت وربطه بحسابك بنجاح.',
+        message: 'تم حفظ بيانات المركبة وتفعيل الكارت بنجاح.',
       };
     }
 
@@ -363,33 +719,26 @@ export async function executeActivateCardByQrToken(
       asNonEmptyString(candidateRecord.status) === 'active';
 
     const returnedCardId =
-      asNonEmptyString(candidateRecord.card_id) ?? asNonEmptyString(candidateRecord.id);
-    const returnedSerial = asNonEmptyString(candidateRecord.serial_number);
+      asNonEmptyString(candidateRecord.card_id) ?? asNonEmptyString(candidateRecord.id) ?? cardId;
 
-    if (!explicitSuccess && !returnedCardId) {
+    if (!explicitSuccess) {
       return {
         ok: false,
         errorCode: 'RPC_INVALID_RESPONSE',
-        message: 'استجابة الخادم لم تؤكد تفعيل الكارت أو بياناته.',
+        message: 'استجابة الخادم لم تؤكد إتمام التفعيل بعد حفظ البيانات.',
       };
     }
 
-    // Re-fetch owned cards via get_my_cards() to obtain verified server card data.
     const cardsResult = await fetchOwnedCardsFn();
     if (!cardsResult.ok) {
       return {
         ok: false,
         errorCode: cardsResult.errorCode ?? 'RPC_INVALID_RESPONSE',
-        message: 'تعذر التحقق من بيانات الكارت المفعّل عبر قائمة كروتك.',
+        message: 'تعذر التحقق من الكارت المفعّل عبر قائمة كروتك.',
       };
     }
 
-    const matchedCard = (cardsResult.data ?? []).find(
-      (c) =>
-        (returnedCardId && c.id === returnedCardId) ||
-        (returnedSerial && c.serialNumber === returnedSerial)
-    );
-
+    const matchedCard = (cardsResult.data ?? []).find((c) => c.id === returnedCardId);
     if (!matchedCard || matchedCard.status !== 'active') {
       return {
         ok: false,
@@ -401,31 +750,270 @@ export async function executeActivateCardByQrToken(
     return {
       ok: true,
       data: matchedCard,
-      message: 'تم تفعيل الكارت وربطه بحسابك بنجاح.',
+      message: 'تم حفظ بيانات المركبة وتفعيل الكارت بنجاح.',
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : '';
-    console.error('[databaseService] Unexpected exception in activate_card_by_qr', {
-      type: err instanceof Error ? err.name : 'UnknownError',
-    });
-    if (isNetworkErrorMessage(msg)) {
-      return {
-        ok: false,
-        errorCode: 'NETWORK_ERROR',
-        message: 'تعذر الاتصال بالخادم لتفعيل الكارت. تحقق من اتصال الإنترنت.',
-      };
-    }
     return {
       ok: false,
-      errorCode: 'RPC_ERROR',
-      message: 'حدث خطأ غير متوقع أثناء تفعيل الكارت. يرجى المحاولة مرة أخرى.',
+      errorCode: isNetworkErrorMessage(msg) ? 'NETWORK_ERROR' : 'RPC_ERROR',
+      message: isNetworkErrorMessage(msg)
+        ? 'تعذر الاتصال بالخادم لحفظ البيانات وتفعيل الكارت. تحقق من الإنترنت.'
+        : 'حدث خطأ غير متوقع أثناء إتمام التفعيل.',
+    };
+  }
+}
+
+export async function executeUpdateCarVehicleProfile(
+  client: DatabaseRpcClientLike | null,
+  cardId: string,
+  profileInput: CarVehicleProfileInput,
+  fetchOwnedCardsFn: () => Promise<ServiceResult<QrCard[]>>
+): Promise<ServiceResult<QrCard>> {
+  const validated = validateCarVehicleProfileInput(profileInput);
+  if (!validated.ok || !validated.data) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: validated.message,
+    };
+  }
+
+  const authCheck = await ensureAuthenticatedRpcClient(client);
+  if (!authCheck.ok || !client) {
+    return {
+      ok: false,
+      errorCode: authCheck.errorCode,
+      message: authCheck.message,
+    };
+  }
+
+  const profile = validated.data;
+
+  try {
+    const { data, error } = await client.rpc('update_my_car_profile', {
+      p_card_id: cardId,
+      p_vehicle_label: profile.vehicleLabel,
+      p_vehicle_color: profile.vehicleColor || null,
+      p_plate_hint: profile.plateHint || null,
+      p_show_owner_name: profile.showOwnerName,
+      p_show_vehicle_label: profile.showVehicleLabel,
+      p_show_vehicle_color: profile.showVehicleColor,
+      p_show_plate_hint: profile.showPlateHint,
+      p_show_phone: profile.showPhone,
+    });
+
+    if (error) {
+      const mapped = mapRpcError(error.code, error.message, 'تحديث بيانات المركبة');
+      return {
+        ok: false,
+        errorCode: mapped.errorCode,
+        message: mapped.message,
+      };
+    }
+
+    const unwrapped = unwrapRpcPayload(data);
+    if (unwrapped) {
+      const payloadError = extractFailureFromPayload(unwrapped, 'تحديث بيانات المركبة');
+      if (payloadError) {
+        return {
+          ok: false,
+          errorCode: payloadError.errorCode,
+          message: payloadError.message,
+        };
+      }
+      const candidate = isPlainRecord(unwrapped.card)
+        ? unwrapped.card
+        : isPlainRecord(unwrapped.data)
+          ? unwrapped.data
+          : unwrapped;
+      const directCard = mapRpcRowToQrCard(candidate);
+      if (directCard) {
+        return {
+          ok: true,
+          data: directCard,
+          message: 'تم حفظ تعديلات بيانات المركبة بنجاح.',
+        };
+      }
+    }
+
+    const cardsResult = await fetchOwnedCardsFn();
+    if (!cardsResult.ok) {
+      return {
+        ok: false,
+        errorCode: cardsResult.errorCode ?? 'RPC_ERROR',
+        message: 'تم الحفظ لكن تعذر تحديث عرض الكارت حاليًا.',
+      };
+    }
+
+    const matched = (cardsResult.data ?? []).find((c) => c.id === cardId);
+    if (!matched) {
+      return {
+        ok: false,
+        errorCode: 'RPC_INVALID_RESPONSE',
+        message: 'لم يتم العثور على الكارت بعد التحديث.',
+      };
+    }
+
+    return {
+      ok: true,
+      data: matched,
+      message: 'تم حفظ تعديلات بيانات المركبة بنجاح.',
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    return {
+      ok: false,
+      errorCode: isNetworkErrorMessage(msg) ? 'NETWORK_ERROR' : 'RPC_ERROR',
+      message: 'تعذر حفظ تعديلات المركبة حاليًا.',
+    };
+  }
+}
+
+export type CardLifecycleAction = 'pause' | 'resume' | 'deactivate' | 'relinquish';
+
+const LIFECYCLE_RPC_MAP: Record<
+  CardLifecycleAction,
+  { rpcName: string; labelAr: string; successMessageAr: string }
+> = {
+  pause: {
+    rpcName: 'pause_my_card',
+    labelAr: 'إيقاف الكارت مؤقتًا',
+    successMessageAr: 'تم إيقاف الكارت مؤقتًا بنجاح.',
+  },
+  resume: {
+    rpcName: 'resume_my_card',
+    labelAr: 'إعادة تنشيط الكارت',
+    successMessageAr: 'تمت إعادة تنشيط الكارت بنجاح.',
+  },
+  deactivate: {
+    rpcName: 'deactivate_my_card',
+    labelAr: 'إلغاء تفعيل الكارت',
+    successMessageAr: 'تم إلغاء تفعيل الكارت مع الاحتفاظ بملكيتك له.',
+  },
+  relinquish: {
+    rpcName: 'relinquish_my_card',
+    labelAr: 'التنازل عن الكارت',
+    successMessageAr: 'تم التنازل عن الكارت وإزالته من قائمة كروتك نهائيًا.',
+  },
+};
+
+export async function executeCardLifecycleAction(
+  client: DatabaseRpcClientLike | null,
+  cardId: string,
+  action: 'relinquish',
+  fetchOwnedCardsFn: () => Promise<ServiceResult<QrCard[]>>
+): Promise<ServiceResult<void>>;
+export async function executeCardLifecycleAction(
+  client: DatabaseRpcClientLike | null,
+  cardId: string,
+  action: 'pause' | 'resume' | 'deactivate',
+  fetchOwnedCardsFn: () => Promise<ServiceResult<QrCard[]>>
+): Promise<ServiceResult<QrCard>>;
+export async function executeCardLifecycleAction(
+  client: DatabaseRpcClientLike | null,
+  cardId: string,
+  action: CardLifecycleAction,
+  fetchOwnedCardsFn: () => Promise<ServiceResult<QrCard[]>>
+): Promise<ServiceResult<QrCard | void>> {
+  const authCheck = await ensureAuthenticatedRpcClient(client);
+  if (!authCheck.ok || !client) {
+    return {
+      ok: false,
+      errorCode: authCheck.errorCode,
+      message: authCheck.message,
+    };
+  }
+
+  const config = LIFECYCLE_RPC_MAP[action];
+
+  try {
+    const { data, error } = await client.rpc(config.rpcName, {
+      p_card_id: cardId,
+    });
+
+    if (error) {
+      const mapped = mapRpcError(error.code, error.message, config.labelAr);
+      return {
+        ok: false,
+        errorCode: mapped.errorCode,
+        message: mapped.message,
+      };
+    }
+
+    const unwrapped = unwrapRpcPayload(data);
+    if (unwrapped) {
+      const payloadError = extractFailureFromPayload(unwrapped, config.labelAr);
+      if (payloadError) {
+        return {
+          ok: false,
+          errorCode: payloadError.errorCode,
+          message: payloadError.message,
+        };
+      }
+    }
+
+    if (action === 'relinquish') {
+      return {
+        ok: true,
+        message: config.successMessageAr,
+      };
+    }
+
+    if (unwrapped) {
+      const candidate = isPlainRecord(unwrapped.card)
+        ? unwrapped.card
+        : isPlainRecord(unwrapped.data)
+          ? unwrapped.data
+          : unwrapped;
+      const directCard = mapRpcRowToQrCard(candidate);
+      if (directCard) {
+        return {
+          ok: true,
+          data: directCard,
+          message: config.successMessageAr,
+        };
+      }
+    }
+
+    const cardsResult = await fetchOwnedCardsFn();
+    if (!cardsResult.ok) {
+      return {
+        ok: false,
+        errorCode: cardsResult.errorCode ?? 'RPC_ERROR',
+        message: 'تعذر التحقق من حالة الكارت المحدثة من الخادم.',
+      };
+    }
+
+    const updatedCard = (cardsResult.data ?? []).find((c) => c.id === cardId);
+    if (!updatedCard) {
+      return {
+        ok: false,
+        errorCode: 'RPC_INVALID_RESPONSE',
+        message: 'لم يتم العثور على الكارت بعد تنفيذ العملية.',
+      };
+    }
+
+    return {
+      ok: true,
+      data: updatedCard,
+      message: config.successMessageAr,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    return {
+      ok: false,
+      errorCode: isNetworkErrorMessage(msg) ? 'NETWORK_ERROR' : 'RPC_ERROR',
+      message: isNetworkErrorMessage(msg)
+        ? `تعذر الاتصال بالخادم لتنفيذ ${config.labelAr}. تحقق من الإنترنت.`
+        : `حدث خطأ غير متوقع أثناء ${config.labelAr}.`,
     };
   }
 }
 
 /**
- * Supabase Database Repository (`get_my_cards` & `activate_card_by_qr` RPCs).
- * Never queries protected tables (`qr_cards`, `card_activations`, `services`) directly.
+ * Supabase Database Repository (`get_my_cards`, reservation, activation & lifecycle RPCs).
+ * Never queries protected tables directly.
  */
 class SupabaseDatabaseService implements DatabaseServicePort {
   get isConfigured(): boolean {
@@ -490,9 +1078,6 @@ class SupabaseDatabaseService implements DatabaseServicePort {
       }
 
       if (data === null || data === undefined || !Array.isArray(data)) {
-        console.error('[databaseService] get_my_cards returned non-array payload', {
-          receivedType: data === null ? 'null' : typeof data,
-        });
         return {
           ok: false,
           errorCode: 'RPC_INVALID_RESPONSE',
@@ -504,12 +1089,15 @@ class SupabaseDatabaseService implements DatabaseServicePort {
       for (const item of data) {
         const mapped = mapRpcRowToQrCard(item);
         if (!mapped) {
-          console.error('[databaseService] Invalid card item received from get_my_cards');
           return {
             ok: false,
             errorCode: 'RPC_INVALID_RESPONSE',
             message: 'بيانات الكروت المستلمة من الخادم غير مكتملة أو غير صالحة.',
           };
+        }
+        // Defensively exclude transferred/relinquished cards even if a legacy DB RPC returned them
+        if (mapped.status === 'transferred' || mapped.status === 'relinquished') {
+          continue;
         }
         mappedCards.push(mapped);
       }
@@ -522,11 +1110,7 @@ class SupabaseDatabaseService implements DatabaseServicePort {
             ? 'لا توجد كروت مفعّلة في حسابك حاليًا.'
             : 'تم جلب الكروت بنجاح.',
       };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      console.error('[databaseService] Unexpected exception in fetchOwnedCards', {
-        message: msg,
-      });
+    } catch {
       return {
         ok: false,
         errorCode: 'NETWORK_ERROR',
@@ -554,23 +1138,84 @@ class SupabaseDatabaseService implements DatabaseServicePort {
     };
   }
 
-  async activateCardByQrToken(qrToken: string): Promise<ServiceResult<QrCard>> {
-    return executeActivateCardByQrToken(
-      supabase as unknown as ActivateCardClientLike | null,
-      qrToken,
+  async reserveCardByQrToken(qrToken: string): Promise<ServiceResult<CardReservation>> {
+    return executeReserveCardByQrToken(
+      supabase as unknown as DatabaseRpcClientLike | null,
+      qrToken
+    );
+  }
+
+  async releaseCardReservation(
+    cardId: string,
+    reservationId: string
+  ): Promise<ServiceResult<void>> {
+    return executeReleaseCardReservation(
+      supabase as unknown as DatabaseRpcClientLike | null,
+      cardId,
+      reservationId
+    );
+  }
+
+  async completeCarCardActivation(
+    cardId: string,
+    reservationId: string,
+    profile: CarVehicleProfileInput
+  ): Promise<ServiceResult<QrCard>> {
+    return executeCompleteCarCardActivation(
+      supabase as unknown as DatabaseRpcClientLike | null,
+      cardId,
+      reservationId,
+      profile,
       () => this.fetchOwnedCards()
     );
   }
 
-  async updateCardSettings(
-    _cardId: string,
-    _settings: Partial<QrCard['settings']>
+  async updateCarVehicleProfile(
+    cardId: string,
+    profile: CarVehicleProfileInput
   ): Promise<ServiceResult<QrCard>> {
-    return {
-      ok: false,
-      errorCode: 'BACKEND_NOT_CONNECTED',
-      message: 'تعديل إعدادات الكارت على الخادم خارج نطاق هذه المرحلة.',
-    };
+    return executeUpdateCarVehicleProfile(
+      supabase as unknown as DatabaseRpcClientLike | null,
+      cardId,
+      profile,
+      () => this.fetchOwnedCards()
+    );
+  }
+
+  async pauseOwnedCard(cardId: string): Promise<ServiceResult<QrCard>> {
+    return executeCardLifecycleAction(
+      supabase as unknown as DatabaseRpcClientLike | null,
+      cardId,
+      'pause',
+      () => this.fetchOwnedCards()
+    );
+  }
+
+  async resumeOwnedCard(cardId: string): Promise<ServiceResult<QrCard>> {
+    return executeCardLifecycleAction(
+      supabase as unknown as DatabaseRpcClientLike | null,
+      cardId,
+      'resume',
+      () => this.fetchOwnedCards()
+    );
+  }
+
+  async deactivateOwnedCard(cardId: string): Promise<ServiceResult<QrCard>> {
+    return executeCardLifecycleAction(
+      supabase as unknown as DatabaseRpcClientLike | null,
+      cardId,
+      'deactivate',
+      () => this.fetchOwnedCards()
+    );
+  }
+
+  async relinquishOwnedCard(cardId: string): Promise<ServiceResult<void>> {
+    return executeCardLifecycleAction(
+      supabase as unknown as DatabaseRpcClientLike | null,
+      cardId,
+      'relinquish',
+      () => this.fetchOwnedCards()
+    );
   }
 }
 
