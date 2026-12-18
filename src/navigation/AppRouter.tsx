@@ -231,7 +231,6 @@ export const AppRouter: React.FC = () => {
           userName={user.fullName}
           summary={summary}
           cards={cards}
-          unreadNotificationsCount={unreadNotificationsCount}
           viewState={viewState}
           cardsErrorMessage={cardsErrorMessage}
           hideSensitiveSerial={settings.hideSensitivePreviewInList}
@@ -298,6 +297,8 @@ export const AppRouter: React.FC = () => {
         <SettingsPage
           user={user}
           settings={settings}
+          unreadNotificationsCount={unreadNotificationsCount}
+          onNavigate={handleNavigateApp}
           onUpdateSetting={updateSetting}
           onResetSettings={resetSettings}
           onAccountDeleted={handleAccountDeleted}

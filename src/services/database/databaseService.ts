@@ -178,7 +178,7 @@ function mapRpcError(
     return {
       errorCode: 'MIGRATION_REQUIRED',
       message:
-        'هذه العملية تتطلب تطبيق ملف التحديثات البرمجية (SQL Migration) على مشروع Supabase DEV أولًا.',
+        'الدالة الخلفية لهذه العملية غير موجودة بعد في قاعدة بيانات DEV (PGRST202). يرجى تطبيق ملف SQL Migration (202612170001_card_activation_reservation_and_lifecycle.sql) على مشروع Supabase DEV أولًا.',
     };
   }
 
@@ -488,9 +488,6 @@ export async function executeReserveCardByQrToken(
     });
 
     if (error) {
-      console.error('[databaseService] reserve_card_for_activation RPC failed', {
-        code: error.code ?? 'UNKNOWN',
-      });
       const mapped = mapRpcError(error.code, error.message, 'حجز الكارت للتفعيل');
       return {
         ok: false,
@@ -555,7 +552,7 @@ export async function executeReserveCardByQrToken(
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : '';
-    console.error('[databaseService] Unexpected exception in reserve_card_for_activation', {
+    console.warn('[databaseService] Unexpected exception in reserve_card_for_activation', {
       type: err instanceof Error ? err.name : 'UnknownError',
     });
     return {
@@ -658,9 +655,6 @@ export async function executeCompleteCarCardActivation(
     });
 
     if (error) {
-      console.error('[databaseService] complete_card_activation_car RPC failed', {
-        code: error.code ?? 'UNKNOWN',
-      });
       const mapped = mapRpcError(error.code, error.message, 'حفظ بيانات المركبة وتفعيل الكارت');
       return {
         ok: false,
@@ -1044,11 +1038,6 @@ class SupabaseDatabaseService implements DatabaseServicePort {
       const { data, error } = await supabase.rpc('get_my_cards');
 
       if (error) {
-        console.error('[databaseService] get_my_cards RPC failed', {
-          code: error.code,
-          message: error.message,
-        });
-
         if (isNetworkErrorMessage(error.message)) {
           return {
             ok: false,

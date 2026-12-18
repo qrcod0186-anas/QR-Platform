@@ -15,7 +15,6 @@ import { CarVehicleProfileForm } from '../../components/cards/CarVehicleProfileF
 import { AlertBanner } from '../../components/ui/AlertBanner';
 import { Button } from '../../components/ui/Button';
 import { SurfaceCard } from '../../components/ui/SurfaceCard';
-import { TextInput } from '../../components/ui/TextInput';
 import { useCameraScanner } from '../../hooks/useCameraScanner';
 import { databaseService } from '../../services/database/databaseService';
 import type {
@@ -38,8 +37,6 @@ export const AddCardPage: React.FC<AddCardPageProps> = ({
   onNavigate,
   onOpenCardDetails,
 }) => {
-  const [manualCode, setManualCode] = useState('');
-  const [manualError, setManualError] = useState<string | undefined>();
   const [isReserving, setIsReserving] = useState(false);
   const [isCompleting, setIsCompleting] = useState(false);
   const [reservation, setReservation] = useState<CardReservation | null>(null);
@@ -53,22 +50,18 @@ export const AddCardPage: React.FC<AddCardPageProps> = ({
   const isReservingRef = useRef(false);
   const lastSubmittedTokenRef = useRef<{ token: string; at: number } | null>(null);
 
-  const reserveCard = useCallback(async (rawInput: string, source: 'camera' | 'manual') => {
+  const reserveCard = useCallback(async (rawInput: string) => {
     if (isReservingRef.current) {
       return;
     }
 
     const parsed = extractQrToken(rawInput);
     if (!parsed.ok) {
-      if (source === 'manual') {
-        setManualError(parsed.message);
-      } else {
-        setActivationResult({
-          type: 'error',
-          title: 'تعذر قبول رمز QR الممسوح',
-          message: parsed.message,
-        });
-      }
+      setActivationResult({
+        type: 'error',
+        title: 'تعذر قبول رمز QR الممسوح',
+        message: parsed.message,
+      });
       return;
     }
 
@@ -84,16 +77,12 @@ export const AddCardPage: React.FC<AddCardPageProps> = ({
     isReservingRef.current = true;
     lastSubmittedTokenRef.current = { token: parsed.token, at: now };
     setIsReserving(true);
-    setManualError(undefined);
     setActivationResult(null);
 
     try {
       const result = await databaseService.reserveCardByQrToken(parsed.token);
 
       if (result.ok && result.data) {
-        if (source === 'manual') {
-          setManualCode('');
-        }
         setReservation(result.data);
       } else {
         setActivationResult({
@@ -110,7 +99,7 @@ export const AddCardPage: React.FC<AddCardPageProps> = ({
 
   const handleQrDetected = useCallback(
     (rawValue: string) => {
-      void reserveCard(rawValue, 'camera');
+      void reserveCard(rawValue);
     },
     [reserveCard]
   );
@@ -137,24 +126,12 @@ export const AddCardPage: React.FC<AddCardPageProps> = ({
     availability === 'no_device' ||
     availability === 'permission_denied';
 
-  const handleManualSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isReservingRef.current || reservation !== null) {
-      return;
-    }
-    if (isStreaming) {
-      stopCamera('idle');
-    }
-    await reserveCard(manualCode, 'manual');
-  };
-
   const handleStartScan = () => {
     if (isReservingRef.current || isCompleting) {
       return;
     }
     setReservation(null);
     setActivationResult(null);
-    setManualError(undefined);
     void startCamera();
   };
 
@@ -295,198 +272,160 @@ export const AddCardPage: React.FC<AddCardPageProps> = ({
           )}
         </SurfaceCard>
       ) : (
-        <div className="grid gap-6 lg:grid-cols-12">
-          {/* Step 1: Camera QR Scanner Panel */}
-          <SurfaceCard padding="md" className="space-y-4 lg:col-span-7">
-            <div className="flex items-center justify-between border-b border-[#D4AF37]/15 pb-3">
-              <div className="space-y-0.5">
-                <span className="text-[11px] font-bold text-[#D4AF37]">
-                  الخطوة 1 من 2 · مسح والتحقق من رمز QR
-                </span>
-                <h2 className="text-base font-extrabold text-[#F3D578]">
-                  مسح رمز QR المطبوع على الكارت
-                </h2>
-                <p className="text-xs text-[#A69E88]">
-                  وجّه الكاميرا الخلفية نحو رمز QR للتحقق من الكارت والانتقال لإدخال بيانات الخدمة.
+        <SurfaceCard padding="md" className="mx-auto max-w-2xl space-y-4">
+          <div className="flex items-center justify-between border-b border-[#D4AF37]/15 pb-3">
+            <div className="space-y-0.5">
+              <span className="text-[11px] font-bold text-[#D4AF37]">
+                الخطوة 1 من 2 · مسح والتحقق من رمز QR
+              </span>
+              <h2 className="text-base font-extrabold text-[#F3D578]">
+                مسح رمز QR المطبوع على الكارت
+              </h2>
+              <p className="text-xs text-[#A69E88]">
+                وجّه الكاميرا الخلفية نحو رمز QR للتحقق من الكارت والانتقال لإدخال بيانات الخدمة.
+              </p>
+            </div>
+            <QrCode className="h-5 w-5 text-[#D4AF37]" aria-hidden="true" />
+          </div>
+
+          <div className="relative flex aspect-[4/3] w-full flex-col items-center justify-center overflow-hidden rounded-2xl border border-[#D4AF37]/30 bg-[#09090B]">
+            <video
+              ref={videoRef}
+              playsInline
+              muted
+              className={isStreaming ? 'h-full w-full object-cover' : 'hidden'}
+            />
+
+            {isReserving ? (
+              <div className="flex max-w-sm flex-col items-center px-6 py-8 text-center">
+                <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-[#D4AF37]/35 bg-[#D4AF37]/15 text-[#F3D578]">
+                  <Loader2 className="h-6 w-6 animate-spin" aria-hidden="true" />
+                </div>
+                <h3 className="text-sm font-bold text-[#F3D578]">
+                  تم التقاط رمز QR — جارٍ التحقق والحجز المؤقت
+                </h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-[#A69E88]">
+                  نتحقق الآن من صلاحية الكارت وتحديد خدمته قبل عرض نموذج البيانات.
                 </p>
               </div>
-              <QrCode className="h-5 w-5 text-[#D4AF37]" aria-hidden="true" />
-            </div>
-
-            <div className="relative flex aspect-[4/3] w-full flex-col items-center justify-center overflow-hidden rounded-2xl border border-[#D4AF37]/30 bg-[#09090B]">
-              <video
-                ref={videoRef}
-                playsInline
-                muted
-                className={isStreaming ? 'h-full w-full object-cover' : 'hidden'}
-              />
-
-              {isReserving ? (
-                <div className="flex max-w-sm flex-col items-center px-6 py-8 text-center">
-                  <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-[#D4AF37]/35 bg-[#D4AF37]/15 text-[#F3D578]">
-                    <Loader2 className="h-6 w-6 animate-spin" aria-hidden="true" />
-                  </div>
-                  <h3 className="text-sm font-bold text-[#F3D578]">
-                    تم التقاط رمز QR — جارٍ التحقق والحجز المؤقت
-                  </h3>
-                  <p className="mt-1.5 text-xs leading-relaxed text-[#A69E88]">
-                    نتحقق الآن من صلاحية الكارت وتحديد خدمته قبل عرض نموذج البيانات.
-                  </p>
+            ) : isStreaming ? (
+              <>
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 flex items-center justify-center"
+                >
+                  <div className="h-44 w-44 rounded-2xl border-2 border-[#D4AF37] shadow-[0_0_0_9999px_rgba(9,9,11,0.65)]" />
                 </div>
-              ) : isStreaming ? (
-                <>
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-0 flex items-center justify-center"
+                <div className="absolute top-3 right-3 left-3 flex justify-center">
+                  <span className="inline-flex items-center gap-1.5 rounded-xl border border-[#D4AF37]/35 bg-[#09090B]/85 px-3 py-1.5 text-xs font-semibold text-[#F5E6B8] backdrop-blur-sm">
+                    <ScanLine className="h-3.5 w-3.5 text-[#D4AF37]" aria-hidden="true" />
+                    {scannerStatus === 'no_code_yet'
+                      ? 'لم يُعثر على رمز QR بعد — قرّب الكود وثبّت الهاتف'
+                      : 'الكاميرا تعمل — جارٍ البحث التلقائي عن رمز QR'}
+                  </span>
+                </div>
+                <div className="absolute right-4 bottom-4 left-4 flex justify-center">
+                  <Button variant="secondary" onClick={() => stopCamera('idle')}>
+                    إيقاف الكاميرا
+                  </Button>
+                </div>
+              </>
+            ) : scannerStatus === 'requesting_permission' ? (
+              <div className="flex max-w-sm flex-col items-center px-6 py-8 text-center">
+                <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-[#D4AF37]/35 bg-[#D4AF37]/15 text-[#F3D578]">
+                  <Loader2 className="h-6 w-6 animate-spin" aria-hidden="true" />
+                </div>
+                <h3 className="text-sm font-bold text-[#F5E6B8]">
+                  جارٍ طلب إذن الكاميرا
+                </h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-[#A69E88]">
+                  يرجى الموافقة على صلاحية الكاميرا عند ظهور نافذة الإذن لتشغيل المسح التلقائي.
+                </p>
+              </div>
+            ) : isCameraUnavailable ? (
+              <div className="flex max-w-sm flex-col items-center px-6 py-8 text-center">
+                <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-[#D4AF37]/35 bg-[#D4AF37]/15 text-[#F3D578]">
+                  {scannerStatus === 'permission_denied' ||
+                  availability === 'permission_denied' ? (
+                    <ShieldAlert className="h-6 w-6" aria-hidden="true" />
+                  ) : (
+                    <CameraOff className="h-6 w-6" aria-hidden="true" />
+                  )}
+                </div>
+                <h3 className="text-sm font-bold text-[#F5E6B8]">
+                  {scannerStatus === 'permission_denied' ||
+                  availability === 'permission_denied'
+                    ? 'إذن الكاميرا غير مفعّل'
+                    : scannerStatus === 'no_device' || availability === 'no_device'
+                      ? 'لا توجد كاميرا متصلة'
+                      : scannerStatus === 'error'
+                        ? 'تعذر تشغيل الكاميرا'
+                        : 'الكاميرا غير متاحة في هذه البيئة'}
+                </h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-[#A69E88]">
+                  {errorMessage ??
+                    'قد تكون الكاميرا محجوبة في هذه البيئة أو غير مدعومة في هذا المتصفح. تأكد من منح صلاحية الكاميرا ثم أعد المحاولة.'}
+                </p>
+                <div className="mt-4">
+                  <Button
+                    variant="outline"
+                    onClick={handleStartScan}
+                    leadingIcon={<Camera className="h-4 w-4" aria-hidden="true" />}
                   >
-                    <div className="h-44 w-44 rounded-2xl border-2 border-[#D4AF37] shadow-[0_0_0_9999px_rgba(9,9,11,0.65)]" />
-                  </div>
-                  <div className="absolute top-3 right-3 left-3 flex justify-center">
-                    <span className="inline-flex items-center gap-1.5 rounded-xl border border-[#D4AF37]/35 bg-[#09090B]/85 px-3 py-1.5 text-xs font-semibold text-[#F5E6B8] backdrop-blur-sm">
-                      <ScanLine className="h-3.5 w-3.5 text-[#D4AF37]" aria-hidden="true" />
-                      {scannerStatus === 'no_code_yet'
-                        ? 'لم يُعثر على رمز QR بعد — قرّب الكود وثبّت الهاتف'
-                        : 'الكاميرا تعمل — جارٍ البحث التلقائي عن رمز QR'}
-                    </span>
-                  </div>
-                  <div className="absolute right-4 bottom-4 left-4 flex justify-center">
-                    <Button variant="secondary" onClick={() => stopCamera('idle')}>
-                      إيقاف الكاميرا
-                    </Button>
-                  </div>
-                </>
-              ) : scannerStatus === 'requesting_permission' ? (
-                <div className="flex max-w-sm flex-col items-center px-6 py-8 text-center">
-                  <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-[#D4AF37]/35 bg-[#D4AF37]/15 text-[#F3D578]">
-                    <Loader2 className="h-6 w-6 animate-spin" aria-hidden="true" />
-                  </div>
-                  <h3 className="text-sm font-bold text-[#F5E6B8]">
-                    جارٍ طلب إذن الكاميرا
-                  </h3>
-                  <p className="mt-1.5 text-xs leading-relaxed text-[#A69E88]">
-                    يرجى الموافقة على صلاحية الكاميرا عند ظهور نافذة الإذن لتشغيل المسح التلقائي.
-                  </p>
+                    إعادة تشغيل الكاميرا
+                  </Button>
                 </div>
-              ) : isCameraUnavailable ? (
-                <div className="flex max-w-sm flex-col items-center px-6 py-8 text-center">
-                  <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-[#D4AF37]/35 bg-[#D4AF37]/15 text-[#F3D578]">
-                    {scannerStatus === 'permission_denied' ||
-                    availability === 'permission_denied' ? (
-                      <ShieldAlert className="h-6 w-6" aria-hidden="true" />
-                    ) : (
-                      <CameraOff className="h-6 w-6" aria-hidden="true" />
-                    )}
-                  </div>
-                  <h3 className="text-sm font-bold text-[#F5E6B8]">
-                    {scannerStatus === 'permission_denied' ||
-                    availability === 'permission_denied'
-                      ? 'إذن الكاميرا غير مفعّل'
-                      : scannerStatus === 'no_device' || availability === 'no_device'
-                        ? 'لا توجد كاميرا متصلة'
-                        : scannerStatus === 'error'
-                          ? 'تعذر تشغيل الكاميرا'
-                          : 'الكاميرا غير متاحة في هذه البيئة'}
-                  </h3>
-                  <p className="mt-1.5 text-xs leading-relaxed text-[#A69E88]">
-                    {errorMessage ??
-                      'قد تكون الكاميرا محجوبة في هذه البيئة أو غير مدعومة في هذا المتصفح. يمكنك إعادة المحاولة أو إدخال رمز QR يدويًا.'}
-                  </p>
-                  <div className="mt-4">
-                    <Button
-                      variant="outline"
-                      onClick={handleStartScan}
-                      leadingIcon={<Camera className="h-4 w-4" aria-hidden="true" />}
-                    >
-                      إعادة تشغيل الكاميرا
-                    </Button>
-                  </div>
-                </div>
-              ) : activationResult?.type === 'success' ? (
-                <div className="flex max-w-sm flex-col items-center px-6 py-8 text-center">
-                  <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-emerald-500/40 bg-emerald-950/50 text-emerald-300">
-                    <CheckCircle2 className="h-6 w-6" aria-hidden="true" />
-                  </div>
-                  <h3 className="text-sm font-bold text-emerald-200">
-                    تم تفعيل الكارت بنجاح
-                  </h3>
-                  <p className="mt-1.5 text-xs leading-relaxed text-[#A69E88]">
-                    أُضيف الكارت وملف المركبة إلى قائمة كروتك بنجاح، وتم إيقاف الكاميرا تلقائيًا.
-                  </p>
-                  <div className="mt-4">
-                    <Button
-                      variant="outline"
-                      onClick={handleStartScan}
-                      leadingIcon={<Camera className="h-4 w-4" aria-hidden="true" />}
-                    >
-                      مسح كارت جديد
-                    </Button>
-                  </div>
-                </div>
-              ) : (
-                <div className="flex max-w-sm flex-col items-center px-6 py-8 text-center">
-                  <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-[#D4AF37]/30 bg-[#D4AF37]/10 text-[#F3D578]">
-                    <Camera className="h-6 w-6" aria-hidden="true" />
-                  </div>
-                  <h3 className="text-sm font-bold text-[#F5E6B8]">
-                    الكاميرا جاهزة للتشغيل
-                  </h3>
-                  <p className="mt-1.5 text-xs leading-relaxed text-[#A69E88]">
-                    اضغط على زر تشغيل الكاميرا لفتح العدسة الخلفية وقراءة رمز QR تلقائيًا.
-                  </p>
-                  <div className="mt-4">
-                    <Button
-                      onClick={handleStartScan}
-                      isLoading={availability === 'checking'}
-                      leadingIcon={<Camera className="h-4 w-4" aria-hidden="true" />}
-                    >
-                      تشغيل الكاميرا للمسح
-                    </Button>
-                  </div>
-                </div>
-              )}
-            </div>
-          </SurfaceCard>
-
-          {/* Manual Activation Token Fallback */}
-          <SurfaceCard padding="md" className="flex flex-col justify-between space-y-5 lg:col-span-5">
-            <div className="space-y-4">
-              <div className="space-y-1 border-b border-[#D4AF37]/15 pb-3">
-                <h2 className="text-base font-extrabold text-[#F3D578]">
-                  إدخال رمز QR يدويًا
-                </h2>
-                <p className="text-xs leading-relaxed text-[#A69E88]">
-                  مسار احتياطي عند تعذر المسح بالكاميرا: أدخل رمز التفعيل الخاص بـ QR أو رابطه الكامل.
-                </p>
               </div>
+            ) : activationResult?.type === 'success' ? (
+              <div className="flex max-w-sm flex-col items-center px-6 py-8 text-center">
+                <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-emerald-500/40 bg-emerald-950/50 text-emerald-300">
+                  <CheckCircle2 className="h-6 w-6" aria-hidden="true" />
+                </div>
+                <h3 className="text-sm font-bold text-emerald-200">
+                  تم تفعيل الكارت بنجاح
+                </h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-[#A69E88]">
+                  أُضيف الكارت وملف المركبة إلى قائمة كروتك بنجاح، وتم إيقاف الكاميرا تلقائيًا.
+                </p>
+                <div className="mt-4">
+                  <Button
+                    variant="outline"
+                    onClick={handleStartScan}
+                    leadingIcon={<Camera className="h-4 w-4" aria-hidden="true" />}
+                  >
+                    مسح كارت جديد
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex max-w-sm flex-col items-center px-6 py-8 text-center">
+                <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-[#D4AF37]/30 bg-[#D4AF37]/10 text-[#F3D578]">
+                  <Camera className="h-6 w-6" aria-hidden="true" />
+                </div>
+                <h3 className="text-sm font-bold text-[#F5E6B8]">
+                  الكاميرا جاهزة للتشغيل
+                </h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-[#A69E88]">
+                  اضغط على زر تشغيل الكاميرا لفتح العدسة الخلفية وقراءة رمز QR تلقائيًا.
+                </p>
+                <div className="mt-4">
+                  <Button
+                    onClick={handleStartScan}
+                    isLoading={availability === 'checking'}
+                    leadingIcon={<Camera className="h-4 w-4" aria-hidden="true" />}
+                  >
+                    تشغيل الكاميرا للمسح
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
 
-              <form onSubmit={handleManualSubmit} className="space-y-4" noValidate>
-                <TextInput
-                  id="manual-qr-code"
-                  label="رمز QR الخام أو رابط الكارت"
-                  dir="ltr"
-                  placeholder="أدخل رمز QR أو رابط البطاقة"
-                  value={manualCode}
-                  onChange={(e) => {
-                    setManualCode(e.target.value);
-                    if (manualError) setManualError(undefined);
-                  }}
-                  error={manualError}
-                  disabled={isReserving}
-                  hint="ملاحظة: لا يُقبل الرقم التسلسلي (Serial Number) وحده لتفعيل الكارت."
-                />
-
-                <Button type="submit" fullWidth isLoading={isReserving}>
-                  التحقق والمتابعة لبيانات الخدمة
-                </Button>
-              </form>
-            </div>
-
-            <div className="border-t border-[#D4AF37]/15 pt-4 text-xs leading-relaxed text-[#A69E88]">
-              لا يتفعل الكارت بمجرد مسحه؛ يجب إكمال وحفظ بيانات الخدمة المطلوبة ليصبح الكارت نشطًا
-              وجاهزًا للاستخدام.
-            </div>
-          </SurfaceCard>
-        </div>
+          <div className="border-t border-[#D4AF37]/15 pt-3 text-xs leading-relaxed text-[#A69E88]">
+            لا يتفعل الكارت بمجرد مسحه؛ يجب إكمال وحفظ بيانات الخدمة المطلوبة ليصبح الكارت نشطًا
+            وجاهزًا للاستخدام.
+          </div>
+        </SurfaceCard>
       )}
     </div>
   );

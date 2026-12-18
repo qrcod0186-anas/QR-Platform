@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  ArrowLeft,
   Bell,
   Lock,
   Monitor,
@@ -8,6 +9,7 @@ import {
   Smartphone,
   Sun,
   Trash2,
+  User,
 } from 'lucide-react';
 import { AlertBanner } from '../../components/ui/AlertBanner';
 import { Button } from '../../components/ui/Button';
@@ -17,6 +19,7 @@ import { TextInput } from '../../components/ui/TextInput';
 import { ToggleSwitch } from '../../components/ui/ToggleSwitch';
 import { CAPACITOR_PREP_CONFIG } from '../../config/capacitor.config';
 import { authService } from '../../services/auth/authService';
+import type { AppRoute } from '../../types/navigation.types';
 import type { AppSettings, ThemePreference } from '../../types/ui.types';
 import type { UserProfile } from '../../types/user.types';
 import { cn } from '../../utils/cn';
@@ -24,6 +27,8 @@ import { cn } from '../../utils/cn';
 interface SettingsPageProps {
   user: UserProfile;
   settings: AppSettings;
+  unreadNotificationsCount: number;
+  onNavigate: (route: AppRoute) => void;
   onUpdateSetting: <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => void;
   onResetSettings: () => void;
   onAccountDeleted: () => Promise<void>;
@@ -42,6 +47,8 @@ const THEME_OPTIONS: Array<{
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   user,
   settings,
+  unreadNotificationsCount,
+  onNavigate,
   onUpdateSetting,
   onResetSettings,
   onAccountDeleted,
@@ -83,6 +90,53 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   return (
     <div className="space-y-6">
+      {/* Notifications & Profile Shortcuts moved into Settings */}
+      <section aria-label="اختصارات الحساب والإشعارات" className="grid gap-3 sm:grid-cols-2">
+        <SurfaceCard
+          padding="sm"
+          className="flex items-center justify-between gap-3 cursor-pointer transition-colors hover:border-[#D4AF37]/50"
+          onClick={() => onNavigate('notifications')}
+        >
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#D4AF37]/30 bg-[#D4AF37]/15 text-[#F3D578]">
+              <Bell className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <div>
+              <p className="text-sm font-bold text-[#F5F0E1]">الإشعارات والتنبيهات</p>
+              <p className="text-xs text-[#A69E88]">
+                {unreadNotificationsCount > 0
+                  ? `لديك ${unreadNotificationsCount} إشعار غير مقروء`
+                  : 'مراجعة إشعارات النظام والكروت'}
+              </p>
+            </div>
+          </div>
+          {unreadNotificationsCount > 0 ? (
+            <span className="flex h-6 min-w-[24px] items-center justify-center rounded-full bg-[#D4AF37] px-2 text-xs font-extrabold text-[#09090B] tabular-nums">
+              {unreadNotificationsCount}
+            </span>
+          ) : (
+            <ArrowLeft className="h-4 w-4 text-[#D4AF37]" aria-hidden="true" />
+          )}
+        </SurfaceCard>
+
+        <SurfaceCard
+          padding="sm"
+          className="flex items-center justify-between gap-3 cursor-pointer transition-colors hover:border-[#D4AF37]/50"
+          onClick={() => onNavigate('profile')}
+        >
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#D4AF37]/30 bg-[#D4AF37]/15 text-[#F3D578]">
+              <User className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <div>
+              <p className="text-sm font-bold text-[#F5F0E1]">إدارة الملف الشخصي</p>
+              <p className="text-xs text-[#A69E88]">تحديث الاسم أو رقم الجوال أو البريد</p>
+            </div>
+          </div>
+          <ArrowLeft className="h-4 w-4 text-[#D4AF37]" aria-hidden="true" />
+        </SurfaceCard>
+      </section>
+
       <div className="grid gap-6 lg:grid-cols-12">
         {/* Appearance & App Preferences */}
         <SurfaceCard padding="md" className="space-y-4 lg:col-span-6">
