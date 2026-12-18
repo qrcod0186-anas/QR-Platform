@@ -1,5 +1,5 @@
 -- ============================================================================
--- Migration: 202612180001_grant_submit_car_visitor_report_execute.sql
+-- Migration: 20261219000100_grant_submit_car_visitor_report_execute.sql
 -- Purpose:
 --   Grant EXECUTE on existing public.submit_car_visitor_report(p_card_id,
 --   p_visitor_device_id, p_category, p_details) to the `authenticated` role ONLY.

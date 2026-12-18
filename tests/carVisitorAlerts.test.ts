@@ -319,7 +319,7 @@ test('Phase 2.7: Report validation, missing EXECUTE grant rejection (never claim
   // Verify SQL migration file grants EXECUTE strictly to authenticated (and revokes PUBLIC/anon)
   const migrationPath = path.resolve(
     process.cwd(),
-    'supabase/migrations/202612180001_grant_submit_car_visitor_report_execute.sql'
+    'supabase/migrations/20261219000100_grant_submit_car_visitor_report_execute.sql'
   );
   const sql = fs.readFileSync(migrationPath, 'utf8');
   assert.equal(sql.includes('submit_car_visitor_report'), true);
