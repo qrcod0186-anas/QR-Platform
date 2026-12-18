@@ -1,4 +1,6 @@
 import type {
+  CardNotificationPreferences,
+  CardNotificationPreferencesInput,
   CardReservation,
   CardStatus,
   CarVehicleProfileInput,
@@ -35,6 +37,31 @@ interface RpcMyCardRow {
   service_name_ar?: unknown;
   service_name_en?: unknown;
   vehicle_profile?: unknown;
+  notification_preferences?: unknown;
+  preferences?: unknown;
+  notify_on_visitor_alert?: unknown;
+  notify_on_qr_scan?: unknown;
+  owner_user_id?: unknown;
+  preferences_created_at?: unknown;
+  preferences_updated_at?: unknown;
+}
+
+const CARD_NOTIFICATION_PREF_COLUMNS =
+  'id, card_id, owner_user_id, notify_on_visitor_alert, notify_on_qr_scan, created_at, updated_at';
+
+export function createDefaultCardNotificationPreferences(
+  cardId: string,
+  ownerUserId?: string
+): CardNotificationPreferences {
+  return {
+    cardId,
+    ownerUserId,
+    notifyOnVisitorAlert: true,
+    notifyOnQrScan: false,
+    hasSavedRecord: false,
+    createdAt: null,
+    updatedAt: null,
+  };
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -93,6 +120,74 @@ function parseVehicleProfile(raw: unknown): VehicleProfile | null {
   };
 }
 
+function parseNotificationPreferencesFromRpcRow(
+  row: Record<string, unknown>,
+  cardId: string
+): CardNotificationPreferences | undefined {
+  const nested = isPlainRecord(row.notification_preferences)
+    ? row.notification_preferences
+    : isPlainRecord(row.preferences)
+      ? row.preferences
+      : null;
+
+  const hasVisitorBool =
+    typeof row.notify_on_visitor_alert === 'boolean' ||
+    (nested !== null && typeof nested.notify_on_visitor_alert === 'boolean');
+  const hasScanBool =
+    typeof row.notify_on_qr_scan === 'boolean' ||
+    (nested !== null && typeof nested.notify_on_qr_scan === 'boolean');
+
+  if (!hasVisitorBool && !hasScanBool) {
+    return undefined;
+  }
+
+  const notifyOnVisitorAlert =
+    nested && typeof nested.notify_on_visitor_alert === 'boolean'
+      ? nested.notify_on_visitor_alert
+      : asBoolean(row.notify_on_visitor_alert, true);
+  const notifyOnQrScan =
+    nested && typeof nested.notify_on_qr_scan === 'boolean'
+      ? nested.notify_on_qr_scan
+      : asBoolean(row.notify_on_qr_scan, false);
+
+  return {
+    cardId,
+    ownerUserId:
+      asNullableString(nested?.owner_user_id) ??
+      asNullableString(row.owner_user_id) ??
+      undefined,
+    notifyOnVisitorAlert,
+    notifyOnQrScan,
+    hasSavedRecord: true,
+    createdAt: asNullableString(nested?.created_at ?? row.preferences_created_at),
+    updatedAt: asNullableString(nested?.updated_at ?? row.preferences_updated_at),
+  };
+}
+
+export function normalizeCardNotificationPreferenceRow(
+  raw: unknown
+): CardNotificationPreferences | null {
+  if (!isPlainRecord(raw)) {
+    return null;
+  }
+
+  const cardId = asNonEmptyString(raw.card_id);
+  const ownerUserId = asNonEmptyString(raw.owner_user_id);
+  if (!cardId || !ownerUserId) {
+    return null;
+  }
+
+  return {
+    cardId,
+    ownerUserId,
+    notifyOnVisitorAlert: asBoolean(raw.notify_on_visitor_alert, true),
+    notifyOnQrScan: asBoolean(raw.notify_on_qr_scan, false),
+    hasSavedRecord: true,
+    createdAt: asNullableString(raw.created_at),
+    updatedAt: asNullableString(raw.updated_at),
+  };
+}
+
 export function mapRpcRowToQrCard(raw: unknown): QrCard | null {
   if (!isPlainRecord(raw)) {
     return null;
@@ -114,6 +209,12 @@ export function mapRpcRowToQrCard(raw: unknown): QrCard | null {
   const producedAt = asNullableString(row.produced_at);
   const activatedAt = asNullableString(row.activated_at);
   const vehicleProfile = parseVehicleProfile(row.vehicle_profile);
+  const rpcNotificationPrefs = parseNotificationPreferencesFromRpcRow(
+    row as Record<string, unknown>,
+    cardId
+  );
+  const effectivePrefs =
+    rpcNotificationPrefs ?? createDefaultCardNotificationPreferences(cardId);
 
   const pauseReasonRaw = asNullableString(row.pause_reason);
   const pauseReason: 'user' | 'admin' | null =
@@ -150,11 +251,14 @@ export function mapRpcRowToQrCard(raw: unknown): QrCard | null {
     serviceNameAr,
     serviceNameEn,
     vehicleProfile,
+    notificationPreferences: effectivePrefs,
     serviceSchemaStatus: vehicleProfile ? 'configured' : 'pending_schema',
     settings: {
       publicPageEnabled: rawStatus === 'active',
       requireScannerConfirmation: false,
-      notifyOnScan: false,
+      notifyOnScan: effectivePrefs.notifyOnQrScan,
+      notifyOnVisitorAlert: effectivePrefs.notifyOnVisitorAlert,
+      preferencesSyncedFromDb: effectivePrefs.hasSavedRecord,
     },
   };
 }
@@ -1005,9 +1109,295 @@ export async function executeCardLifecycleAction(
   }
 }
 
+export interface CardNotificationPreferencesClientLike {
+  auth: {
+    getUser: () => Promise<{
+      data: { user: { id: string } | null };
+      error: { message: string } | null;
+    }>;
+  };
+  from: (table: string) => {
+    select: (columns: string) => {
+      eq: (column: string, value: string) => {
+        in: (column: string, values: string[]) => PromiseLike<{
+          data: unknown[] | null;
+          error: { code?: string; message?: string } | null;
+        }>;
+      };
+    };
+    upsert: (
+      values: Record<string, unknown>,
+      options?: { onConflict?: string }
+    ) => {
+      select: (columns: string) => {
+        single: () => PromiseLike<{
+          data: unknown;
+          error: { code?: string; message?: string } | null;
+        }>;
+      };
+    };
+  };
+}
+
+function mapPreferencesTableError(
+  errorCodeRaw: string | undefined,
+  messageRaw: string | undefined,
+  contextLabel: string
+): { errorCode: ServiceErrorCode; message: string } {
+  const code = (errorCodeRaw ?? '').toUpperCase();
+  const message = (messageRaw ?? '').toLowerCase();
+
+  if (isNetworkErrorMessage(message)) {
+    return {
+      errorCode: 'NETWORK_ERROR',
+      message: `تعذر الاتصال بالخادم أثناء ${contextLabel}. تحقق من اتصال الإنترنت وحاول مرة أخرى.`,
+    };
+  }
+
+  if (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    message.includes('could not find the table') ||
+    (message.includes('relation') && message.includes('does not exist'))
+  ) {
+    return {
+      errorCode: 'MIGRATION_REQUIRED',
+      message:
+        'جدول تفضيلات إشعارات الكروت (qr_card_notification_preferences) غير متاح حاليًا في قاعدة البيانات.',
+    };
+  }
+
+  if (
+    code === '42501' ||
+    message.includes('permission denied') ||
+    message.includes('row-level security') ||
+    message.includes('not owner') ||
+    message.includes('ownership')
+  ) {
+    return {
+      errorCode: 'RPC_ACCESS_DENIED',
+      message: 'لا تملك صلاحية قراءة أو تعديل تفضيلات إشعارات هذا الكارت.',
+    };
+  }
+
+  if (
+    message.includes('not authenticated') ||
+    message.includes('jwt') ||
+    code === 'PGRST301' ||
+    code === '401'
+  ) {
+    return {
+      errorCode: 'UNAUTHENTICATED',
+      message: 'انتهت صلاحية الجلسة. يرجى تسجيل الدخول مجددًا.',
+    };
+  }
+
+  return {
+    errorCode: 'RPC_ERROR',
+    message: `تعذر ${contextLabel} في قاعدة البيانات حاليًا. يرجى المحاولة مرة أخرى.`,
+  };
+}
+
 /**
- * Supabase Database Repository (`get_my_cards`, reservation, activation & lifecycle RPCs).
- * Never queries protected tables directly.
+ * Fetches per-card notification preferences strictly scoped to the authenticated user.
+ * Returns defaults (`notifyOnVisitorAlert: true`, `notifyOnQrScan: false`) for cards with no DB row yet.
+ */
+export async function executeFetchCardNotificationPreferences(
+  client: CardNotificationPreferencesClientLike | null,
+  cardIds: string[]
+): Promise<ServiceResult<Record<string, CardNotificationPreferences>>> {
+  const uniqueCardIds = Array.from(
+    new Set(cardIds.map((id) => id.trim()).filter((id) => id.length > 0))
+  );
+
+  if (uniqueCardIds.length === 0) {
+    return {
+      ok: true,
+      data: {},
+      message: 'لا توجد كروت لجلب تفضيلات إشعاراتها.',
+    };
+  }
+
+  const authCheck = await ensureAuthenticatedRpcClient(
+    client as unknown as DatabaseRpcClientLike | null
+  );
+  if (!authCheck.ok || !authCheck.data || !client) {
+    return {
+      ok: false,
+      errorCode: authCheck.errorCode,
+      message: authCheck.message,
+    };
+  }
+
+  const currentUserId = authCheck.data.userId;
+
+  try {
+    const { data, error } = await client
+      .from('qr_card_notification_preferences')
+      .select(CARD_NOTIFICATION_PREF_COLUMNS)
+      .eq('owner_user_id', currentUserId)
+      .in('card_id', uniqueCardIds);
+
+    if (error) {
+      const mapped = mapPreferencesTableError(
+        error.code,
+        error.message,
+        'جلب تفضيلات إشعارات الكروت'
+      );
+      return {
+        ok: false,
+        errorCode: mapped.errorCode,
+        message: mapped.message,
+      };
+    }
+
+    const resultMap: Record<string, CardNotificationPreferences> = {};
+    for (const cardId of uniqueCardIds) {
+      resultMap[cardId] = createDefaultCardNotificationPreferences(cardId, currentUserId);
+    }
+
+    for (const row of data ?? []) {
+      const parsed = normalizeCardNotificationPreferenceRow(row);
+      if (!parsed) {
+        continue;
+      }
+      if (parsed.ownerUserId !== currentUserId) {
+        return {
+          ok: false,
+          errorCode: 'RPC_ACCESS_DENIED',
+          message: 'تم رفض قراءة تفضيلات كارت لا ينتمي للحساب الحالي.',
+        };
+      }
+      if (uniqueCardIds.includes(parsed.cardId)) {
+        resultMap[parsed.cardId] = parsed;
+      }
+    }
+
+    return {
+      ok: true,
+      data: resultMap,
+      message: 'تم جلب تفضيلات إشعارات الكروت.',
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    return {
+      ok: false,
+      errorCode: isNetworkErrorMessage(msg) ? 'NETWORK_ERROR' : 'RPC_ERROR',
+      message: 'تعذر الاتصال بقاعدة البيانات لجلب تفضيلات الإشعارات.',
+    };
+  }
+}
+
+/**
+ * Upserts per-card notification preferences into `public.qr_card_notification_preferences`
+ * strictly for a card owned by the currently authenticated user.
+ */
+export async function executeSaveCardNotificationPreferences(
+  client: CardNotificationPreferencesClientLike | null,
+  cardId: string,
+  input: CardNotificationPreferencesInput,
+  verifyOwnershipFn?: (cardId: string, userId: string) => Promise<ServiceResult<boolean>>
+): Promise<ServiceResult<CardNotificationPreferences>> {
+  const normalizedCardId = cardId.trim();
+  if (!normalizedCardId) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: 'معرّف الكارت مطلوب لحفظ تفضيلات الإشعارات.',
+    };
+  }
+
+  const authCheck = await ensureAuthenticatedRpcClient(
+    client as unknown as DatabaseRpcClientLike | null
+  );
+  if (!authCheck.ok || !authCheck.data || !client) {
+    return {
+      ok: false,
+      errorCode: authCheck.errorCode,
+      message: authCheck.message,
+    };
+  }
+
+  const currentUserId = authCheck.data.userId;
+
+  if (verifyOwnershipFn) {
+    const ownershipResult = await verifyOwnershipFn(normalizedCardId, currentUserId);
+    if (!ownershipResult.ok) {
+      return {
+        ok: false,
+        errorCode: ownershipResult.errorCode ?? 'RPC_ERROR',
+        message: ownershipResult.message,
+      };
+    }
+    if (!ownershipResult.data) {
+      return {
+        ok: false,
+        errorCode: 'RPC_ACCESS_DENIED',
+        message: 'لا يمكن حفظ تفضيلات إشعارات لكارت لا يملكه الحساب الحالي.',
+      };
+    }
+  }
+
+  const notifyOnVisitorAlert = Boolean(input.notifyOnVisitorAlert);
+  const notifyOnQrScan = Boolean(input.notifyOnQrScan);
+
+  try {
+    const { data, error } = await client
+      .from('qr_card_notification_preferences')
+      .upsert(
+        {
+          card_id: normalizedCardId,
+          owner_user_id: currentUserId,
+          notify_on_visitor_alert: notifyOnVisitorAlert,
+          notify_on_qr_scan: notifyOnQrScan,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'card_id' }
+      )
+      .select(CARD_NOTIFICATION_PREF_COLUMNS)
+      .single();
+
+    if (error) {
+      const mapped = mapPreferencesTableError(
+        error.code,
+        error.message,
+        'حفظ تفضيلات إشعارات الكارت'
+      );
+      return {
+        ok: false,
+        errorCode: mapped.errorCode,
+        message: mapped.message,
+      };
+    }
+
+    const saved = normalizeCardNotificationPreferenceRow(data);
+    if (!saved || saved.cardId !== normalizedCardId || saved.ownerUserId !== currentUserId) {
+      return {
+        ok: false,
+        errorCode: 'RPC_ACCESS_DENIED',
+        message: 'لم يؤكد الخادم ملكية الكارت عند حفظ تفضيلات الإشعارات.',
+      };
+    }
+
+    return {
+      ok: true,
+      data: saved,
+      message: 'تم حفظ تفضيلات إشعارات الكارت في قاعدة البيانات بنجاح.',
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    return {
+      ok: false,
+      errorCode: isNetworkErrorMessage(msg) ? 'NETWORK_ERROR' : 'RPC_ERROR',
+      message: 'تعذر الاتصال بالخادم لحفظ تفضيلات إشعارات الكارت.',
+    };
+  }
+}
+
+/**
+ * Supabase Database Repository (`get_my_cards`, reservation, activation, lifecycle RPCs,
+ * and owner-scoped `qr_card_notification_preferences`).
+ * Never queries protected card tables (`qr_cards`, `card_activations`, `services`) directly.
  */
 class SupabaseDatabaseService implements DatabaseServicePort {
   get isConfigured(): boolean {
@@ -1091,11 +1481,43 @@ class SupabaseDatabaseService implements DatabaseServicePort {
         mappedCards.push(mapped);
       }
 
+      const cardsMissingPrefs = mappedCards
+        .filter((card) => !card.notificationPreferences?.hasSavedRecord)
+        .map((card) => card.id);
+
+      let finalCards = mappedCards;
+      if (cardsMissingPrefs.length > 0) {
+        const prefsResult = await this.fetchCardNotificationPreferences(cardsMissingPrefs);
+        if (prefsResult.ok && prefsResult.data) {
+          const prefsByCardId = prefsResult.data;
+          finalCards = mappedCards.map((card) => {
+            const dbPrefs = prefsByCardId[card.id];
+            if (!dbPrefs) {
+              return card;
+            }
+            return {
+              ...card,
+              notificationPreferences: dbPrefs,
+              settings: {
+                ...card.settings,
+                notifyOnScan: dbPrefs.notifyOnQrScan,
+                notifyOnVisitorAlert: dbPrefs.notifyOnVisitorAlert,
+                preferencesSyncedFromDb: dbPrefs.hasSavedRecord,
+              },
+            };
+          });
+        } else {
+          console.warn('[databaseService] Could not fetch card notification preferences', {
+            errorCode: prefsResult.errorCode,
+          });
+        }
+      }
+
       return {
         ok: true,
-        data: mappedCards,
+        data: finalCards,
         message:
-          mappedCards.length === 0
+          finalCards.length === 0
             ? 'لا توجد كروت مفعّلة في حسابك حاليًا.'
             : 'تم جلب الكروت بنجاح.',
       };
@@ -1204,6 +1626,59 @@ class SupabaseDatabaseService implements DatabaseServicePort {
       cardId,
       'relinquish',
       () => this.fetchOwnedCards()
+    );
+  }
+
+  async fetchCardNotificationPreferences(
+    cardIds: string[]
+  ): Promise<ServiceResult<Record<string, CardNotificationPreferences>>> {
+    return executeFetchCardNotificationPreferences(
+      supabase as unknown as CardNotificationPreferencesClientLike | null,
+      cardIds
+    );
+  }
+
+  async saveCardNotificationPreferences(
+    cardId: string,
+    preferences: CardNotificationPreferencesInput
+  ): Promise<ServiceResult<CardNotificationPreferences>> {
+    return executeSaveCardNotificationPreferences(
+      supabase as unknown as CardNotificationPreferencesClientLike | null,
+      cardId,
+      preferences,
+      async (targetCardId, currentUserId) => {
+        if (!supabase) {
+          return {
+            ok: false,
+            errorCode: 'ENV_NOT_CONFIGURED',
+            message: 'إعدادات الاتصال بقاعدة البيانات غير مكتملة.',
+          };
+        }
+        const { data: rpcData, error: rpcError } = await supabase.rpc('get_my_cards');
+        if (rpcError || !Array.isArray(rpcData)) {
+          return {
+            ok: false,
+            errorCode: 'RPC_ERROR',
+            message: 'تعذر التحقق من ملكية الكارت عبر الخادم قبل حفظ التفضيلات.',
+          };
+        }
+        const ownsCard = rpcData.some((row) => {
+          const mapped = mapRpcRowToQrCard(row);
+          if (!mapped || mapped.id !== targetCardId) return false;
+          if (
+            mapped.notificationPreferences?.ownerUserId &&
+            mapped.notificationPreferences.ownerUserId !== currentUserId
+          ) {
+            return false;
+          }
+          return mapped.status !== 'transferred' && mapped.status !== 'relinquished';
+        });
+        return {
+          ok: true,
+          data: ownsCard,
+          message: ownsCard ? 'تم التحقق من ملكية الكارت.' : 'الكارت غير مملوك للحساب الحالي.',
+        };
+      }
     );
   }
 }

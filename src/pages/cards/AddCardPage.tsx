@@ -1,5 +1,6 @@
 import React, { useCallback, useRef, useState } from 'react';
 import {
+  Bell,
   Camera,
   CameraOff,
   CarFront,
@@ -8,6 +9,7 @@ import {
   CreditCard,
   Loader2,
   QrCode,
+  RotateCw,
   ScanLine,
   ShieldAlert,
 } from 'lucide-react';
@@ -15,6 +17,7 @@ import { CarVehicleProfileForm } from '../../components/cards/CarVehicleProfileF
 import { AlertBanner } from '../../components/ui/AlertBanner';
 import { Button } from '../../components/ui/Button';
 import { SurfaceCard } from '../../components/ui/SurfaceCard';
+import { ToggleSwitch } from '../../components/ui/ToggleSwitch';
 import { useCameraScanner } from '../../hooks/useCameraScanner';
 import { databaseService } from '../../services/database/databaseService';
 import type {
@@ -46,6 +49,11 @@ export const AddCardPage: React.FC<AddCardPageProps> = ({
     message: string;
     card?: QrCard;
   } | null>(null);
+  const [activatedCard, setActivatedCard] = useState<QrCard | null>(null);
+  const [notifyOnVisitorAlert, setNotifyOnVisitorAlert] = useState(true);
+  const [notifyOnQrScan, setNotifyOnQrScan] = useState(false);
+  const [prefSaveState, setPrefSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [prefErrorMessage, setPrefErrorMessage] = useState<string | null>(null);
 
   const isReservingRef = useRef(false);
   const lastSubmittedTokenRef = useRef<{ token: string; at: number } | null>(null);
@@ -114,7 +122,7 @@ export const AddCardPage: React.FC<AddCardPageProps> = ({
     stopCamera,
   } = useCameraScanner({
     onQrDetected: handleQrDetected,
-    disabled: isReserving || isCompleting || reservation !== null,
+    disabled: isReserving || isCompleting || reservation !== null || activatedCard !== null,
   });
 
   const isCameraUnavailable =
@@ -127,11 +135,16 @@ export const AddCardPage: React.FC<AddCardPageProps> = ({
     availability === 'permission_denied';
 
   const handleStartScan = () => {
-    if (isReservingRef.current || isCompleting) {
+    if (isReservingRef.current || isCompleting || prefSaveState === 'saving') {
       return;
     }
     setReservation(null);
     setActivationResult(null);
+    setActivatedCard(null);
+    setNotifyOnVisitorAlert(true);
+    setNotifyOnQrScan(false);
+    setPrefSaveState('idle');
+    setPrefErrorMessage(null);
     void startCamera();
   };
 
@@ -141,6 +154,38 @@ export const AddCardPage: React.FC<AddCardPageProps> = ({
     setReservation(null);
     setActivationResult(null);
     await databaseService.releaseCardReservation(current.cardId, current.reservationId);
+  };
+
+  const handleSaveActivatedCardPreferences = async () => {
+    if (!activatedCard || prefSaveState === 'saving') {
+      return;
+    }
+
+    setPrefSaveState('saving');
+    setPrefErrorMessage(null);
+
+    try {
+      const saveRes = await databaseService.saveCardNotificationPreferences(
+        activatedCard.id,
+        {
+          notifyOnVisitorAlert,
+          notifyOnQrScan,
+        }
+      );
+
+      if (saveRes.ok && saveRes.data) {
+        setPrefSaveState('saved');
+        setNotifyOnVisitorAlert(saveRes.data.notifyOnVisitorAlert);
+        setNotifyOnQrScan(saveRes.data.notifyOnQrScan);
+        await onCardActivated();
+      } else {
+        setPrefSaveState('error');
+        setPrefErrorMessage(saveRes.message);
+      }
+    } catch {
+      setPrefSaveState('error');
+      setPrefErrorMessage('تعذر الاتصال بالخادم لحفظ تفضيلات إشعارات الكارت.');
+    }
   };
 
   const handleCompleteCarActivation = async (profileInput: CarVehicleProfileInput) => {
@@ -158,13 +203,19 @@ export const AddCardPage: React.FC<AddCardPageProps> = ({
 
       if (result.ok && result.data) {
         const refreshed = await onCardActivated();
+        const cardPrefs = result.data.notificationPreferences;
         setReservation(null);
+        setActivatedCard(result.data);
+        setNotifyOnVisitorAlert(cardPrefs?.notifyOnVisitorAlert ?? true);
+        setNotifyOnQrScan(cardPrefs?.notifyOnQrScan ?? false);
+        setPrefSaveState(cardPrefs?.hasSavedRecord ? 'saved' : 'idle');
+        setPrefErrorMessage(null);
         setActivationResult({
           type: 'success',
           title: 'تم حفظ بيانات المركبة وتفعيل الكارت بنجاح',
           message: refreshed
             ? `أصبح الكارت (${result.data.serialNumber}) نشطًا الآن ومرتبطًا بملف المركبة في حسابك.`
-            : `تم تفعيل الكارت (${result.data.serialNumber}) على الخادم. يمكنك تحديث القائمة لعرضه.`,
+            : `تم تفعيل الكارت (${result.data.serialNumber}) على الخادم. يمكنك ضبط تفضيلات الإشعارات أدناه أو فتح الكارت مباشرة.`,
           card: result.data,
         });
       } else {
@@ -221,7 +272,110 @@ export const AddCardPage: React.FC<AddCardPageProps> = ({
         />
       )}
 
-      {reservation ? (
+      {activatedCard ? (
+        <SurfaceCard padding="lg" className="mx-auto max-w-2xl space-y-5">
+          <div className="flex items-start gap-3 border-b border-[#D4AF37]/15 pb-4">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-[#D4AF37]/35 bg-[#D4AF37]/15 text-[#F3D578]">
+              <Bell className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <div className="space-y-1">
+              <span className="inline-block text-xs font-bold text-[#D4AF37]">
+                خطوة ما بعد التفعيل · تفضيلات إشعارات هذا الكارت
+              </span>
+              <h2 className="text-lg font-extrabold text-[#F3D578]">
+                ضبط إشعارات الكارت ({activatedCard.serialNumber})
+              </h2>
+              <p className="text-xs leading-relaxed text-[#A69E88]">
+                تُحفظ هذه التفضيلات في قاعدة البيانات لهذا الكارت فقط، ويمكنك تعديلها لاحقًا في أي
+                وقت من تفاصيل الكارت أو الإعدادات.
+              </p>
+            </div>
+          </div>
+
+          {prefSaveState === 'saved' && (
+            <AlertBanner
+              variant="success"
+              title="تم حفظ تفضيلات الإشعارات في قاعدة البيانات"
+              message="تم ربط تفضيلات هذا الكارت بنجاح."
+            />
+          )}
+
+          {prefSaveState === 'error' && (
+            <AlertBanner
+              variant="warning"
+              title="الكارت مفعّل، لكن لم يتم حفظ تفضيلات الإشعارات بعد"
+              message={
+                prefErrorMessage ??
+                'تعذر حفظ تفضيلات الإشعارات في قاعدة البيانات. يمكنك إعادة المحاولة أو المتابعة إلى تفاصيل الكارت.'
+              }
+            />
+          )}
+
+          {prefSaveState === 'idle' && (
+            <AlertBanner
+              variant="info"
+              title="التفضيلات الافتراضية جاهزة للحفظ"
+              message="افتراضيًا: تنبيهات الزائر مفعّلة وتنبيهات مسح QR متوقفة. اضغط حفظ لتثبيت اختيارك في قاعدة البيانات."
+            />
+          )}
+
+          <div className="divide-y divide-[#D4AF37]/15 rounded-2xl border border-[#D4AF37]/20 bg-[#09090B]/70 px-4">
+            <ToggleSwitch
+              label="تنبيه عند إرسال رسالة أو تنبيه من زائر"
+              description="إشعارك فورًا عندما يرسل الزائر تنبيهًا بخصوص هذا الكارت (مفعّل افتراضيًا)."
+              checked={notifyOnVisitorAlert}
+              onChange={(val) => {
+                setNotifyOnVisitorAlert(val);
+                if (prefSaveState === 'saved') setPrefSaveState('idle');
+              }}
+              disabled={prefSaveState === 'saving'}
+            />
+            <ToggleSwitch
+              label="تنبيه عند مسح رمز QR للكارت"
+              description="إشعارك عند كل عملية مسح لرمز QR الخاص بهذا الكارت حتى دون إرسال تنبيه زائر."
+              checked={notifyOnQrScan}
+              onChange={(val) => {
+                setNotifyOnQrScan(val);
+                if (prefSaveState === 'saved') setPrefSaveState('idle');
+              }}
+              disabled={prefSaveState === 'saving'}
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#D4AF37]/15 pt-4">
+            <Button
+              onClick={() => void handleSaveActivatedCardPreferences()}
+              isLoading={prefSaveState === 'saving'}
+              leadingIcon={
+                prefSaveState === 'error' ? (
+                  <RotateCw className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                )
+              }
+            >
+              {prefSaveState === 'error'
+                ? 'إعادة محاولة حفظ التفضيلات'
+                : prefSaveState === 'saved'
+                  ? 'تحديث التفضيلات المحفوظة'
+                  : 'حفظ تفضيلات إشعارات الكارت'}
+            </Button>
+
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="outline"
+                onClick={() => onOpenCardDetails(activatedCard.id)}
+                leadingIcon={<CreditCard className="h-4 w-4" aria-hidden="true" />}
+              >
+                عرض تفاصيل الكارت
+              </Button>
+              <Button variant="ghost" onClick={() => onNavigate('my_cards')}>
+                عرض كروتي
+              </Button>
+            </div>
+          </div>
+        </SurfaceCard>
+      ) : reservation ? (
         <SurfaceCard padding="lg" className="space-y-5">
           <div className="flex flex-col justify-between gap-4 border-b border-[#D4AF37]/15 pb-4 sm:flex-row sm:items-center">
             <div className="flex items-start gap-3">

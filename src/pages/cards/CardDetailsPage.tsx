@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Ban,
+  Bell,
   Check,
   Copy,
   Edit3,
@@ -48,6 +49,7 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
   const [isRelinquishModalOpen, setIsRelinquishModalOpen] = useState(false);
   const [relinquishConfirmText, setRelinquishConfirmText] = useState('');
   const [isBusy, setIsBusy] = useState(false);
+  const [isSavingPrefs, setIsSavingPrefs] = useState(false);
   const [actionFeedback, setActionFeedback] = useState<{
     type: 'success' | 'error' | 'warning';
     title: string;
@@ -182,6 +184,55 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
       }
     } finally {
       setIsBusy(false);
+    }
+  };
+
+  const notifyOnVisitorAlert =
+    card.notificationPreferences?.notifyOnVisitorAlert ??
+    card.settings.notifyOnVisitorAlert ??
+    true;
+  const notifyOnQrScan =
+    card.notificationPreferences?.notifyOnQrScan ?? card.settings.notifyOnScan;
+  const hasSavedNotificationRecord = Boolean(
+    card.notificationPreferences?.hasSavedRecord ??
+      card.settings.preferencesSyncedFromDb
+  );
+
+  const handleToggleNotificationPref = async (
+    field: 'notifyOnVisitorAlert' | 'notifyOnQrScan',
+    nextValue: boolean
+  ) => {
+    if (isSavingPrefs || isBusy) return;
+
+    const nextPrefs = {
+      notifyOnVisitorAlert:
+        field === 'notifyOnVisitorAlert' ? nextValue : notifyOnVisitorAlert,
+      notifyOnQrScan: field === 'notifyOnQrScan' ? nextValue : notifyOnQrScan,
+    };
+
+    setIsSavingPrefs(true);
+    setActionFeedback(null);
+    try {
+      const result = await databaseService.saveCardNotificationPreferences(
+        card.id,
+        nextPrefs
+      );
+      if (result.ok) {
+        await onCardsChanged();
+        setActionFeedback({
+          type: 'success',
+          title: 'تم حفظ تفضيلات إشعارات الكارت',
+          message: result.message,
+        });
+      } else {
+        setActionFeedback({
+          type: result.errorCode === 'MIGRATION_REQUIRED' ? 'warning' : 'error',
+          title: 'تعذر حفظ تفضيلات الإشعارات',
+          message: result.message,
+        });
+      }
+    } finally {
+      setIsSavingPrefs(false);
     }
   };
 
@@ -449,6 +500,63 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
           )}
         </SurfaceCard>
       </div>
+
+      {/* Per-Card DB Notification Preferences */}
+      <SurfaceCard padding="md" className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#D4AF37]/15 pb-3">
+          <div className="flex items-center gap-2.5">
+            <Bell className="h-5 w-5 text-[#D4AF37]" aria-hidden="true" />
+            <div>
+              <h3 className="text-base font-bold text-[#F3D578]">
+                تفضيلات إشعارات هذا الكارت
+              </h3>
+              <p className="text-xs text-[#A69E88]">
+                محفوظة في قاعدة البيانات لهذا الكارت بشكل مستقل.
+              </p>
+            </div>
+          </div>
+          <span className="text-xs text-[#A69E88]">
+            {isSavingPrefs
+              ? 'جارٍ الحفظ...'
+              : hasSavedNotificationRecord
+                ? 'محفوظ في قاعدة البيانات'
+                : 'الإعداد الافتراضي (لم يُخصّص بعد)'}
+          </span>
+        </div>
+
+        <div className="divide-y divide-[#D4AF37]/15">
+          <ToggleSwitch
+            label="تنبيه عند إرسال تنبيه من زائر"
+            description="إشعارك في مركز الإشعارات عندما يرسل الزائر تنبيهًا عبر صفحة هذا الكارت."
+            checked={notifyOnVisitorAlert}
+            onChange={(val) =>
+              void handleToggleNotificationPref('notifyOnVisitorAlert', val)
+            }
+            disabled={
+              isSavingPrefs ||
+              isBusy ||
+              statusMeta.isAdminLocked ||
+              effectiveStatus === 'transferred' ||
+              effectiveStatus === 'relinquished'
+            }
+          />
+          <ToggleSwitch
+            label="تنبيه عند مسح رمز QR"
+            description="إشعارك عند كل مسح لرمز QR الخاص بهذا الكارت حتى بدون رسالة زائر."
+            checked={notifyOnQrScan}
+            onChange={(val) =>
+              void handleToggleNotificationPref('notifyOnQrScan', val)
+            }
+            disabled={
+              isSavingPrefs ||
+              isBusy ||
+              statusMeta.isAdminLocked ||
+              effectiveStatus === 'transferred' ||
+              effectiveStatus === 'relinquished'
+            }
+          />
+        </div>
+      </SurfaceCard>
 
       {/* Card Lifecycle Danger / Ownership Actions */}
       {(statusMeta.canUserDeactivate || statusMeta.canUserRelinquish) && (

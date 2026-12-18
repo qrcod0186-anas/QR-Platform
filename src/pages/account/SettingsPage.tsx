@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import {
   ArrowLeft,
   Bell,
-  Lock,
+  CreditCard,
   Monitor,
   Moon,
   RotateCcw,
@@ -19,16 +19,21 @@ import { TextInput } from '../../components/ui/TextInput';
 import { ToggleSwitch } from '../../components/ui/ToggleSwitch';
 import { CAPACITOR_PREP_CONFIG } from '../../config/capacitor.config';
 import { authService } from '../../services/auth/authService';
+import { databaseService } from '../../services/database/databaseService';
+import type { QrCard } from '../../types/card.types';
 import type { AppRoute } from '../../types/navigation.types';
 import type { AppSettings, ThemePreference } from '../../types/ui.types';
 import type { UserProfile } from '../../types/user.types';
 import { cn } from '../../utils/cn';
+import { getCardStatusMeta, resolveEffectiveCardStatus } from '../../utils/formatters';
 
 interface SettingsPageProps {
   user: UserProfile;
+  cards: QrCard[];
   settings: AppSettings;
   unreadNotificationsCount: number;
   onNavigate: (route: AppRoute) => void;
+  onReloadCards: () => Promise<boolean>;
   onUpdateSetting: <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => void;
   onResetSettings: () => void;
   onAccountDeleted: () => Promise<void>;
@@ -46,9 +51,11 @@ const THEME_OPTIONS: Array<{
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   user,
+  cards,
   settings,
   unreadNotificationsCount,
   onNavigate,
+  onReloadCards,
   onUpdateSetting,
   onResetSettings,
   onAccountDeleted,
@@ -59,10 +66,65 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
+  const [savingCardId, setSavingCardId] = useState<string | null>(null);
+  const [cardPrefFeedback, setCardPrefFeedback] = useState<{
+    type: 'success' | 'error';
+    title: string;
+    message: string;
+  } | null>(null);
+
   const requiresPasswordReauth = user.authProvider !== 'google';
   const canConfirmDelete =
     deleteConfirmText.trim() === 'حذف' &&
     (!requiresPasswordReauth || deletePassword.length >= 6);
+
+  const handleToggleCardPreference = async (
+    card: QrCard,
+    field: 'notifyOnVisitorAlert' | 'notifyOnQrScan',
+    nextValue: boolean
+  ) => {
+    if (savingCardId !== null) return;
+
+    const currentVisitor =
+      card.notificationPreferences?.notifyOnVisitorAlert ??
+      card.settings.notifyOnVisitorAlert ??
+      true;
+    const currentScan =
+      card.notificationPreferences?.notifyOnQrScan ?? card.settings.notifyOnScan;
+
+    const nextInput = {
+      notifyOnVisitorAlert:
+        field === 'notifyOnVisitorAlert' ? nextValue : currentVisitor,
+      notifyOnQrScan: field === 'notifyOnQrScan' ? nextValue : currentScan,
+    };
+
+    setSavingCardId(card.id);
+    setCardPrefFeedback(null);
+
+    try {
+      const result = await databaseService.saveCardNotificationPreferences(
+        card.id,
+        nextInput
+      );
+
+      if (result.ok) {
+        await onReloadCards();
+        setCardPrefFeedback({
+          type: 'success',
+          title: `تم حفظ تفضيلات (${card.title})`,
+          message: 'تم تحديث تفضيلات إشعارات الكارت في قاعدة البيانات بنجاح.',
+        });
+      } else {
+        setCardPrefFeedback({
+          type: 'error',
+          title: `تعذر حفظ تفضيلات (${card.title})`,
+          message: result.message,
+        });
+      }
+    } finally {
+      setSavingCardId(null);
+    }
+  };
 
   const handleConfirmDeleteAccount = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -138,19 +200,128 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       </section>
 
       <div className="grid gap-6 lg:grid-cols-12">
-        {/* Appearance & App Preferences */}
-        <SurfaceCard padding="md" className="space-y-4 lg:col-span-6">
+        {/* Per-Card DB Notification Preferences */}
+        <SurfaceCard padding="md" className="space-y-4 lg:col-span-7">
+          <div className="flex items-start gap-2.5 border-b border-[#D4AF37]/15 pb-3">
+            <Bell className="mt-0.5 h-4 w-4 shrink-0 text-[#D4AF37]" aria-hidden="true" />
+            <div className="space-y-0.5">
+              <h2 className="text-base font-bold text-[#F3D578]">
+                تفضيلات إشعارات الكروت (في قاعدة البيانات)
+              </h2>
+              <p className="text-xs text-[#A69E88]">
+                لكل كارت إعداداته المستقلة المحفوظة في قاعدة بيانات حسابك ولا تعتمد على تخزين الجهاز.
+              </p>
+            </div>
+          </div>
+
+          {cardPrefFeedback && (
+            <AlertBanner
+              variant={cardPrefFeedback.type}
+              title={cardPrefFeedback.title}
+              message={cardPrefFeedback.message}
+            />
+          )}
+
+          {cards.length === 0 ? (
+            <div className="space-y-3 rounded-2xl border border-[#D4AF37]/20 bg-[#09090B]/60 p-4 text-center">
+              <p className="text-sm font-semibold text-[#F5F0E1]">
+                لا توجد كروت مرتبطة بحسابك حاليًا
+              </p>
+              <p className="text-xs text-[#A69E88]">
+                بعد تفعيل أي كارت، ستظهر هنا مفاتيح التحكم بإشعاراته المستقلة.
+              </p>
+              <Button size="md" variant="outline" onClick={() => onNavigate('add_card')}>
+                إضافة وتفعيل كارت
+              </Button>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {cards.map((card) => {
+                const effectiveStatus = resolveEffectiveCardStatus(card);
+                const statusMeta = getCardStatusMeta(effectiveStatus, card.pauseReason);
+                const notifyOnVisitorAlert =
+                  card.notificationPreferences?.notifyOnVisitorAlert ??
+                  card.settings.notifyOnVisitorAlert ??
+                  true;
+                const notifyOnQrScan =
+                  card.notificationPreferences?.notifyOnQrScan ??
+                  card.settings.notifyOnScan;
+                const hasSavedRecord = Boolean(
+                  card.notificationPreferences?.hasSavedRecord ??
+                    card.settings.preferencesSyncedFromDb
+                );
+                const isCardLocked =
+                  savingCardId !== null ||
+                  statusMeta.isAdminLocked ||
+                  effectiveStatus === 'transferred' ||
+                  effectiveStatus === 'relinquished';
+
+                return (
+                  <div
+                    key={card.id}
+                    className="rounded-2xl border border-[#D4AF37]/20 bg-[#09090B]/70 p-4 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#D4AF37]/15 pb-2.5">
+                      <div className="flex items-center gap-2">
+                        <CreditCard className="h-4 w-4 text-[#D4AF37]" aria-hidden="true" />
+                        <span className="text-sm font-bold text-[#F5F0E1]">{card.title}</span>
+                        <code className="font-mono text-xs text-[#A69E88]" dir="ltr">
+                          {card.serialNumber}
+                        </code>
+                      </div>
+                      <span className="text-[11px] text-[#A69E88]">
+                        {savingCardId === card.id
+                          ? 'جارٍ الحفظ في قاعدة البيانات...'
+                          : hasSavedRecord
+                            ? 'محفوظ في قاعدة البيانات'
+                            : 'افتراضي (لم يُخصّص بعد)'}
+                      </span>
+                    </div>
+
+                    <div className="divide-y divide-[#D4AF37]/10">
+                      <ToggleSwitch
+                        label="تنبيه إشعارات الزوار"
+                        description="استلام إشعار عند إرسال زائر تنبيهًا لهذا الكارت."
+                        checked={notifyOnVisitorAlert}
+                        onChange={(val) =>
+                          void handleToggleCardPreference(
+                            card,
+                            'notifyOnVisitorAlert',
+                            val
+                          )
+                        }
+                        disabled={isCardLocked}
+                      />
+                      <ToggleSwitch
+                        label="تنبيه مسح رمز QR"
+                        description="استلام إشعار عند كل مسح لرمز QR الخاص بهذا الكارت."
+                        checked={notifyOnQrScan}
+                        onChange={(val) =>
+                          void handleToggleCardPreference(card, 'notifyOnQrScan', val)
+                        }
+                        disabled={isCardLocked}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </SurfaceCard>
+
+        {/* Local-Only Device & Appearance Preferences */}
+        <SurfaceCard padding="md" className="space-y-4 lg:col-span-5">
           <div className="space-y-0.5 border-b border-[#D4AF37]/15 pb-3">
             <h2 className="text-base font-bold text-[#F3D578]">
-              المظهر وتفضيلات التطبيق
+              إعدادات المظهر والجهاز المحلية
             </h2>
             <p className="text-xs text-[#A69E88]">
-              تُحفظ التفضيلات محليًا على جهازك.
+              تُحفظ على هذا الجهاز فقط ولا تؤثر على إعدادات الإشعارات في قاعدة البيانات.
             </p>
           </div>
 
           <div className="space-y-2">
-            <p className="text-sm font-semibold text-[#E5C76B]">سمة الواجهة</p>
+            <p className="text-sm font-semibold text-[#E5C76B]">سمة الواجهة (على هذا الجهاز فقط)</p>
             <div className="grid grid-cols-3 gap-2">
               {THEME_OPTIONS.map(({ value, labelAr, Icon }) => {
                 const selected = settings.theme === value;
@@ -178,40 +349,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           <div className="divide-y divide-[#D4AF37]/15 border-t border-[#D4AF37]/15 pt-2">
             <ToggleSwitch
               label="التركيز التلقائي لكاميرا المسح"
-              description="تهيئة عدسة المسح للالتقاط السريع عند فتح صفحة إضافة كارت."
+              description="إعداد محلي على هذا الجهاز لتهيئة عدسة المسح عند فتح صفحة إضافة كارت."
               checked={settings.cameraAutoFocusEnabled}
               onChange={(val) => onUpdateSetting('cameraAutoFocusEnabled', val)}
-            />
-          </div>
-        </SurfaceCard>
-
-        {/* Notifications & Privacy */}
-        <SurfaceCard padding="md" className="space-y-4 lg:col-span-6">
-          <div className="flex items-center gap-2 border-b border-[#D4AF37]/15 pb-3">
-            <Lock className="h-4 w-4 text-[#D4AF37]" aria-hidden="true" />
-            <h2 className="text-base font-bold text-[#F3D578]">
-              الإشعارات والخصوصية
-            </h2>
-          </div>
-
-          <div className="divide-y divide-[#D4AF37]/15">
-            <ToggleSwitch
-              label="إشعارات التطبيق العامة"
-              description="استلام إشعارات حالة التفعيل والتحديثات المهمة."
-              checked={settings.pushNotificationsEnabled}
-              onChange={(val) => onUpdateSetting('pushNotificationsEnabled', val)}
-            />
-
-            <ToggleSwitch
-              label="تنبيهات مسح الكروت"
-              description="تنبيه فوري عند مسح أحد كروتك المفعّلة."
-              checked={settings.scanAlertsEnabled}
-              onChange={(val) => onUpdateSetting('scanAlertsEnabled', val)}
             />
 
             <ToggleSwitch
               label="إخفاء الأرقام التسلسلية في القوائم"
-              description="إخفاء الرقم التسلسلي للكارت في القائمة الرئيسية وتركه مرئيًا داخل التفاصيل فقط."
+              description="إعداد عرض محلي على هذا الجهاز لإخفاء الرقم التسلسلي في القوائم فقط."
               checked={settings.hideSensitivePreviewInList}
               onChange={(val) => onUpdateSetting('hideSensitivePreviewInList', val)}
             />
@@ -243,7 +388,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           onClick={onResetSettings}
           leadingIcon={<RotateCcw className="h-4 w-4" aria-hidden="true" />}
         >
-          استعادة الافتراضي
+          استعادة إعدادات الجهاز الافتراضية
         </Button>
       </SurfaceCard>
 

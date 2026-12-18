@@ -1,4 +1,6 @@
 import type {
+  CardNotificationPreferences,
+  CardNotificationPreferencesInput,
   CardReservation,
   CardTypeId,
   CarVehicleProfileInput,
@@ -120,6 +122,13 @@ export interface DatabaseServicePort {
   resumeOwnedCard(cardId: string): Promise<ServiceResult<QrCard>>;
   deactivateOwnedCard(cardId: string): Promise<ServiceResult<QrCard>>;
   relinquishOwnedCard(cardId: string): Promise<ServiceResult<void>>;
+  fetchCardNotificationPreferences(
+    cardIds: string[]
+  ): Promise<ServiceResult<Record<string, CardNotificationPreferences>>>;
+  saveCardNotificationPreferences(
+    cardId: string,
+    preferences: CardNotificationPreferencesInput
+  ): Promise<ServiceResult<CardNotificationPreferences>>;
 }
 
 export type CameraAvailability =

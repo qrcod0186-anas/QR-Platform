@@ -22,10 +22,27 @@ export type CardStatus =
   | 'gifted'
   | (string & {});
 
+export interface CardNotificationPreferences {
+  cardId: string;
+  ownerUserId?: string;
+  notifyOnVisitorAlert: boolean;
+  notifyOnQrScan: boolean;
+  hasSavedRecord: boolean;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface CardNotificationPreferencesInput {
+  notifyOnVisitorAlert: boolean;
+  notifyOnQrScan: boolean;
+}
+
 export interface CardPrivacySettings {
   publicPageEnabled: boolean;
   requireScannerConfirmation: boolean;
   notifyOnScan: boolean;
+  notifyOnVisitorAlert?: boolean;
+  preferencesSyncedFromDb?: boolean;
 }
 
 export interface VehicleProfile {
@@ -80,6 +97,7 @@ export interface QrCard {
   serviceNameAr?: string;
   serviceNameEn?: string;
   vehicleProfile?: VehicleProfile | null;
+  notificationPreferences?: CardNotificationPreferences;
   /** Indicates whether service-specific data is configured or pending */
   serviceSchemaStatus: 'pending_schema' | 'configured';
   settings: CardPrivacySettings;

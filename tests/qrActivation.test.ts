@@ -577,33 +577,41 @@ test('9. Owner notifications normalization and missing-table resilience', async 
   assert.equal(normalized.isRead, false);
   assert.equal(normalized.cardId, 'card-1');
 
+  let queriedOwnerFilter: [string, string] | null = null;
   const okClient: NotificationsClientLike = {
     auth: {
       getUser: async () => ({ data: { user: { id: 'u1' } }, error: null }),
     },
     from: () => ({
       select: () => ({
-        order: () => ({
-          limit: async () => ({
-            data: [
-              {
-                id: 'notif-1',
-                type: 'visitor_alert',
-                subject: 'مسح جديد',
-                message: 'تم مسح الكارت',
-                read_at: '2026-12-17T12:00:00.000Z',
-                created_at: '2026-12-17T11:00:00.000Z',
-              },
-            ],
-            error: null,
-          }),
-        }),
+        eq: (column: string, value: string) => {
+          queriedOwnerFilter = [column, value];
+          return {
+            order: () => ({
+              limit: async () => ({
+                data: [
+                  {
+                    id: 'notif-1',
+                    owner_user_id: 'u1',
+                    type: 'visitor_alert',
+                    subject: 'مسح جديد',
+                    message: 'تم مسح الكارت',
+                    read_at: '2026-12-17T12:00:00.000Z',
+                    created_at: '2026-12-17T11:00:00.000Z',
+                  },
+                ],
+                error: null,
+              }),
+            }),
+          };
+        },
       }),
     }),
   };
 
   const fetchRes = await executeFetchOwnerNotifications(okClient);
   assert.equal(fetchRes.ok, true);
+  assert.deepEqual(queriedOwnerFilter, ['owner_user_id', 'u1']);
   assert.equal(fetchRes.data?.length, 1);
   assert.equal(fetchRes.data?.[0].isRead, true);
 
@@ -613,10 +621,12 @@ test('9. Owner notifications normalization and missing-table resilience', async 
     },
     from: () => ({
       select: () => ({
-        order: () => ({
-          limit: async () => ({
-            data: null,
-            error: { code: 'PGRST205', message: 'Could not find the table owner_notifications' },
+        eq: () => ({
+          order: () => ({
+            limit: async () => ({
+              data: null,
+              error: { code: 'PGRST205', message: 'Could not find the table owner_notifications' },
+            }),
           }),
         }),
       }),

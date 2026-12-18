@@ -31,6 +31,32 @@ function isMissingTableOrColumn(codeRaw?: string, msgRaw?: string): boolean {
   );
 }
 
+function parseTimestampMs(iso: string): number {
+  const parsed = Date.parse(iso);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+export function dedupeAndSortNotifications(
+  items: OwnerNotification[]
+): OwnerNotification[] {
+  const byId = new Map<string, OwnerNotification>();
+  for (const item of items) {
+    if (!item.id) continue;
+    const existing = byId.get(item.id);
+    if (!existing) {
+      byId.set(item.id, item);
+      continue;
+    }
+    const existingMs = parseTimestampMs(existing.createdAt);
+    const candidateMs = parseTimestampMs(item.createdAt);
+    byId.set(item.id, candidateMs >= existingMs ? item : existing);
+  }
+
+  return Array.from(byId.values()).sort(
+    (a, b) => parseTimestampMs(b.createdAt) - parseTimestampMs(a.createdAt)
+  );
+}
+
 export function normalizeOwnerNotificationRow(raw: unknown): OwnerNotification | null {
   if (!isPlainRecord(raw)) {
     return null;
@@ -91,14 +117,16 @@ export interface NotificationsClientLike {
   };
   from: (table: string) => {
     select: (columns: string) => {
-      order: (
-        column: string,
-        opts?: { ascending?: boolean }
-      ) => {
-        limit: (count: number) => PromiseLike<{
-          data: unknown[] | null;
-          error: { code?: string; message?: string } | null;
-        }>;
+      eq: (column: string, value: string) => {
+        order: (
+          column: string,
+          opts?: { ascending?: boolean }
+        ) => {
+          limit: (count: number) => PromiseLike<{
+            data: unknown[] | null;
+            error: { code?: string; message?: string } | null;
+          }>;
+        };
       };
     };
   };
@@ -127,9 +155,12 @@ export async function executeFetchOwnerNotifications(
       };
     }
 
+    const currentUserId = userData.user.id;
+
     const { data, error } = await client
       .from('owner_notifications')
       .select('*')
+      .eq('owner_user_id', currentUserId)
       .order('created_at', { ascending: false })
       .limit(50);
 
@@ -165,13 +196,21 @@ export async function executeFetchOwnerNotifications(
       };
     }
 
-    const list: OwnerNotification[] = [];
+    const rawList: OwnerNotification[] = [];
     for (const row of data ?? []) {
+      if (isPlainRecord(row)) {
+        const rowOwnerId = asNonEmptyString(row.owner_user_id);
+        if (rowOwnerId && rowOwnerId !== currentUserId) {
+          continue;
+        }
+      }
       const normalized = normalizeOwnerNotificationRow(row);
       if (normalized) {
-        list.push(normalized);
+        rawList.push(normalized);
       }
     }
+
+    const list = dedupeAndSortNotifications(rawList);
 
     return {
       ok: true,
@@ -228,11 +267,21 @@ export const notificationsService = {
 
       const code = (rpcRes.error.code ?? '').toUpperCase();
       if (code === '42883' || code === 'PGRST202') {
+        const { data: userData, error: userErr } = await supabase.auth.getUser();
+        if (userErr || !userData.user) {
+          return {
+            ok: false,
+            errorCode: 'UNAUTHENTICATED',
+            message: 'يجب تسجيل الدخول لتحديث الإشعار.',
+          };
+        }
+
         const nowIso = new Date().toISOString();
         const { error: updateErr } = await supabase
           .from('owner_notifications')
           .update({ is_read: true, read_at: nowIso })
-          .eq('id', notificationId);
+          .eq('id', notificationId)
+          .eq('owner_user_id', userData.user.id);
 
         if (updateErr) {
           const mapped = mapWriteError(updateErr.code, updateErr.message);
@@ -269,10 +318,20 @@ export const notificationsService = {
 
       const code = (rpcRes.error.code ?? '').toUpperCase();
       if (code === '42883' || code === 'PGRST202') {
+        const { data: userData, error: userErr } = await supabase.auth.getUser();
+        if (userErr || !userData.user) {
+          return {
+            ok: false,
+            errorCode: 'UNAUTHENTICATED',
+            message: 'يجب تسجيل الدخول لتحديث الإشعارات.',
+          };
+        }
+
         const nowIso = new Date().toISOString();
         const { error: updateErr } = await supabase
           .from('owner_notifications')
           .update({ is_read: true, read_at: nowIso })
+          .eq('owner_user_id', userData.user.id)
           .eq('is_read', false);
 
         if (updateErr) {

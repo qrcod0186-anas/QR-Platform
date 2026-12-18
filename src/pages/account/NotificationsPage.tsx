@@ -45,6 +45,7 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
   const [selectedNotification, setSelectedNotification] = useState<OwnerNotification | null>(null);
   const [isMarkingAll, setIsMarkingAll] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const visibleItems = useMemo(() => {
     if (filter === 'unread') {
@@ -53,18 +54,26 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
     return notifications;
   }, [notifications, filter]);
 
-  const handleOpenNotification = (item: OwnerNotification) => {
+  const handleOpenNotification = async (item: OwnerNotification) => {
     setSelectedNotification(item);
+    setActionError(null);
     if (!item.isRead) {
-      void onMarkAsRead(item.id);
+      const res = await onMarkAsRead(item.id);
+      if (!res.ok && res.message) {
+        setActionError(res.message);
+      }
     }
   };
 
   const handleMarkAll = async () => {
     if (isMarkingAll || unreadCount === 0) return;
     setIsMarkingAll(true);
+    setActionError(null);
     try {
-      await onMarkAllAsRead();
+      const res = await onMarkAllAsRead();
+      if (!res.ok && res.message) {
+        setActionError(res.message);
+      }
     } finally {
       setIsMarkingAll(false);
     }
@@ -138,6 +147,14 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
         </button>
       </div>
 
+      {actionError && (
+        <AlertBanner
+          variant="error"
+          title="تعذر تحديث حالة الإشعار"
+          message={actionError}
+        />
+      )}
+
       {viewState === 'loading' ? (
         <LoadingState message="جارٍ تحميل الإشعارات..." />
       ) : viewState === 'error' ? (
@@ -178,7 +195,7 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
               <SurfaceCard
                 key={item.id}
                 padding="md"
-                onClick={() => handleOpenNotification(item)}
+                onClick={() => void handleOpenNotification(item)}
                 className={cn(
                   'cursor-pointer transition-colors hover:border-[#D4AF37]/55',
                   !item.isRead && 'border-[#D4AF37]/45 bg-[#161510]'

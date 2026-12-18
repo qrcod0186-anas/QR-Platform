@@ -1,68 +1,291 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { notificationsService } from '../services/notifications/notificationsService';
+import { App } from '@capacitor/app';
+import { Capacitor } from '@capacitor/core';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  dedupeAndSortNotifications,
+  normalizeOwnerNotificationRow,
+  notificationsService,
+} from '../services/notifications/notificationsService';
 import { supabase } from '../services/supabase/supabaseClient';
 import type { OwnerNotification } from '../types/service.types';
 import type { AsyncViewState } from '../types/ui.types';
 import type { AuthMode } from '../types/user.types';
+
+export type RealtimeConnectionStatus =
+  | 'idle'
+  | 'connecting'
+  | 'subscribed'
+  | 'disconnected'
+  | 'error';
+
+export interface OwnerNotificationRealtimePayload {
+  eventType?: 'INSERT' | 'UPDATE' | 'DELETE' | string;
+  new?: unknown;
+  old?: unknown;
+}
+
+export interface RealtimeChannelLike {
+  on: (
+    type: 'postgres_changes',
+    filterConfig: {
+      event: '*';
+      schema: 'public';
+      table: 'owner_notifications';
+      filter: string;
+    },
+    callback: (payload: OwnerNotificationRealtimePayload) => void
+  ) => RealtimeChannelLike;
+  subscribe: (callback?: (status: string, err?: unknown) => void) => RealtimeChannelLike;
+}
+
+export interface RealtimeClientLike {
+  channel: (name: string) => RealtimeChannelLike;
+  removeChannel: (channel: RealtimeChannelLike) => Promise<unknown> | unknown;
+}
+
+export interface RealtimeSubscriptionHandlers {
+  onChange: (payload: OwnerNotificationRealtimePayload) => void;
+  onStatusChange?: (status: RealtimeConnectionStatus) => void;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function subscribeToOwnerNotificationsRealtime(
+  client: RealtimeClientLike | null | undefined,
+  userId: string | undefined,
+  handlers: RealtimeSubscriptionHandlers
+): () => void {
+  const cleanUserId = (userId ?? '').trim();
+  if (!client || !cleanUserId) {
+    handlers.onStatusChange?.('idle');
+    return () => {};
+  }
+
+  let disposed = false;
+  handlers.onStatusChange?.('connecting');
+
+  const channel = client
+    .channel(`owner_notifications_${cleanUserId}`)
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'owner_notifications',
+        filter: `owner_user_id=eq.${cleanUserId}`,
+      },
+      (payload) => {
+        if (disposed) return;
+        handlers.onChange(payload);
+      }
+    )
+    .subscribe((status) => {
+      if (disposed) return;
+      if (status === 'SUBSCRIBED') {
+        handlers.onStatusChange?.('subscribed');
+      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+        handlers.onStatusChange?.('error');
+      } else if (status === 'CLOSED') {
+        handlers.onStatusChange?.('disconnected');
+      }
+    });
+
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    handlers.onStatusChange?.('idle');
+    void client.removeChannel(channel);
+  };
+}
+
+export function applyRealtimePayloadToNotificationList(
+  current: OwnerNotification[],
+  payload: OwnerNotificationRealtimePayload,
+  authenticatedUserId: string
+): OwnerNotification[] {
+  const eventType = (payload.eventType ?? '').toUpperCase();
+
+  if (eventType === 'DELETE') {
+    if (isPlainRecord(payload.old) && typeof payload.old.id === 'string') {
+      const deletedId = payload.old.id.trim();
+      if (deletedId) {
+        return current.filter((item) => item.id !== deletedId);
+      }
+    }
+    return current;
+  }
+
+  if (isPlainRecord(payload.new)) {
+    const rowOwnerId =
+      typeof payload.new.owner_user_id === 'string'
+        ? payload.new.owner_user_id.trim()
+        : '';
+    if (rowOwnerId && rowOwnerId !== authenticatedUserId) {
+      return current;
+    }
+
+    const normalized = normalizeOwnerNotificationRow(payload.new);
+    if (normalized) {
+      return dedupeAndSortNotifications([
+        normalized,
+        ...current.filter((item) => item.id !== normalized.id),
+      ]);
+    }
+  }
+
+  return current;
+}
 
 export function useNotifications(authMode: AuthMode, userId?: string) {
   const [notifications, setNotifications] = useState<OwnerNotification[]>([]);
   const [viewState, setViewState] = useState<AsyncViewState>('ready');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [migrationRequired, setMigrationRequired] = useState(false);
+  const [realtimeStatus, setRealtimeStatus] =
+    useState<RealtimeConnectionStatus>('idle');
 
-  const loadNotifications = useCallback(async () => {
-    setViewState('loading');
-    setErrorMessage(null);
-    setMigrationRequired(false);
+  const isLoadingInFlightRef = useRef(false);
+  const queuedSilentRefreshRef = useRef(false);
+  const activeUserIdRef = useRef<string | undefined>(undefined);
 
-    const result = await notificationsService.fetchNotifications();
-    if (result.ok) {
-      const list = result.data ?? [];
-      setNotifications(list);
-      setViewState(list.length === 0 ? 'empty' : 'ready');
-      return;
-    }
+  const loadNotifications = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
 
-    setNotifications([]);
-    setMigrationRequired(result.errorCode === 'MIGRATION_REQUIRED');
-    setErrorMessage(result.message);
-    setViewState('error');
-  }, []);
+      if (isLoadingInFlightRef.current) {
+        if (silent) {
+          queuedSilentRefreshRef.current = true;
+        }
+        return;
+      }
+
+      isLoadingInFlightRef.current = true;
+      const requestUserId = activeUserIdRef.current;
+
+      if (!silent) {
+        setViewState('loading');
+        setErrorMessage(null);
+        setMigrationRequired(false);
+      }
+
+      try {
+        const result = await notificationsService.fetchNotifications();
+
+        if (activeUserIdRef.current !== requestUserId) {
+          return;
+        }
+
+        if (result.ok) {
+          const list = dedupeAndSortNotifications(result.data ?? []);
+          setNotifications(list);
+          setErrorMessage(null);
+          setMigrationRequired(false);
+          setViewState(list.length === 0 ? 'empty' : 'ready');
+          return;
+        }
+
+        if (!silent) {
+          setNotifications([]);
+          setMigrationRequired(result.errorCode === 'MIGRATION_REQUIRED');
+          setErrorMessage(result.message);
+          setViewState('error');
+        } else if (result.errorCode === 'MIGRATION_REQUIRED') {
+          setMigrationRequired(true);
+        }
+      } finally {
+        isLoadingInFlightRef.current = false;
+        if (queuedSilentRefreshRef.current && activeUserIdRef.current === requestUserId) {
+          queuedSilentRefreshRef.current = false;
+          void loadNotifications({ silent: true });
+        } else {
+          queuedSilentRefreshRef.current = false;
+        }
+      }
+    },
+    []
+  );
 
   useEffect(() => {
+    activeUserIdRef.current = authMode === 'authenticated' ? userId : undefined;
+    queuedSilentRefreshRef.current = false;
+
     if (authMode !== 'authenticated' || !userId) {
       setNotifications([]);
       setViewState('ready');
       setErrorMessage(null);
       setMigrationRequired(false);
+      setRealtimeStatus('idle');
       return;
     }
 
-    void loadNotifications();
+    void loadNotifications({ silent: false });
 
-    const client = supabase;
-    if (!client) {
-      return;
-    }
-
-    const channel = client
-      .channel(`owner_notifications_${userId}`)
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'owner_notifications',
+    const cleanupRealtime = subscribeToOwnerNotificationsRealtime(
+      supabase as unknown as RealtimeClientLike | null,
+      userId,
+      {
+        onChange: (payload) => {
+          setNotifications((prev) => {
+            const next = applyRealtimePayloadToNotificationList(prev, payload, userId);
+            setViewState(next.length === 0 ? 'empty' : 'ready');
+            return next;
+          });
+          void loadNotifications({ silent: true });
         },
-        () => {
-          void loadNotifications();
+        onStatusChange: (status) => {
+          setRealtimeStatus(status);
+        },
+      }
+    );
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void loadNotifications({ silent: true });
+      }
+    };
+
+    const handleWindowFocus = () => {
+      void loadNotifications({ silent: true });
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', handleWindowFocus);
+    }
+
+    let appStateListenerHandle: { remove: () => Promise<void> } | null = null;
+    let disposed = false;
+
+    if (Capacitor.isNativePlatform()) {
+      void App.addListener('appStateChange', ({ isActive }) => {
+        if (isActive && !disposed) {
+          void loadNotifications({ silent: true });
         }
-      )
-      .subscribe();
+      }).then((handle) => {
+        if (disposed) {
+          void handle.remove();
+        } else {
+          appStateListenerHandle = handle;
+        }
+      });
+    }
 
     return () => {
-      void client.removeChannel(channel);
+      disposed = true;
+      cleanupRealtime();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', handleWindowFocus);
+      }
+      if (appStateListenerHandle) {
+        void appStateListenerHandle.remove();
+      }
     };
   }, [authMode, userId, loadNotifications]);
 
@@ -71,25 +294,28 @@ export function useNotifications(authMode: AuthMode, userId?: string) {
     [notifications]
   );
 
-  const markAsRead = useCallback(async (notificationId: string) => {
-    const target = notifications.find((n) => n.id === notificationId);
-    if (!target || target.isRead) {
-      return { ok: true, message: '' };
-    }
+  const markAsRead = useCallback(
+    async (notificationId: string) => {
+      const target = notifications.find((n) => n.id === notificationId);
+      if (!target || target.isRead) {
+        return { ok: true, message: '' };
+      }
 
-    const res = await notificationsService.markAsRead(notificationId);
-    if (res.ok) {
-      const nowIso = new Date().toISOString();
-      setNotifications((prev) =>
-        prev.map((item) =>
-          item.id === notificationId
-            ? { ...item, isRead: true, readAt: item.readAt ?? nowIso }
-            : item
-        )
-      );
-    }
-    return res;
-  }, [notifications]);
+      const res = await notificationsService.markAsRead(notificationId);
+      if (res.ok) {
+        const nowIso = new Date().toISOString();
+        setNotifications((prev) =>
+          prev.map((item) =>
+            item.id === notificationId
+              ? { ...item, isRead: true, readAt: item.readAt ?? nowIso }
+              : item
+          )
+        );
+      }
+      return res;
+    },
+    [notifications]
+  );
 
   const markAllAsRead = useCallback(async () => {
     const res = await notificationsService.markAllAsRead();
@@ -104,13 +330,18 @@ export function useNotifications(authMode: AuthMode, userId?: string) {
     return res;
   }, []);
 
+  const reloadNotifications = useCallback(async () => {
+    await loadNotifications({ silent: false });
+  }, [loadNotifications]);
+
   return {
     notifications,
     unreadCount,
     viewState,
     errorMessage,
     migrationRequired,
-    reloadNotifications: loadNotifications,
+    realtimeStatus,
+    reloadNotifications,
     markAsRead,
     markAllAsRead,
   };

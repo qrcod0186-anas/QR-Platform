@@ -296,9 +296,11 @@ export const AppRouter: React.FC = () => {
       {activeAppRoute === 'settings' && (
         <SettingsPage
           user={user}
+          cards={cards}
           settings={settings}
           unreadNotificationsCount={unreadNotificationsCount}
           onNavigate={handleNavigateApp}
+          onReloadCards={reloadCards}
           onUpdateSetting={updateSetting}
           onResetSettings={resetSettings}
           onAccountDeleted={handleAccountDeleted}
