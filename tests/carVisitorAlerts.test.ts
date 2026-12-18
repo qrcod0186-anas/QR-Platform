@@ -373,7 +373,10 @@ test('Phase 2.9: Ensures CarVisitorAlertsSection contains no global block calls,
   assert.equal(source.includes('service_role'), false);
   assert.equal(/global_block|block_global/i.test(source), false);
   assert.equal(/network_hash|visitor_key_hash|device_fingerprint|imei/i.test(source), false);
-  assert.equal(source.includes('alert.visitorDeviceId'), true); // Passed to RPC only
+  assert.equal(source.includes('group.visitorDeviceId'), true); // Passed to RPC, grouping, key, and fingerprint prop only
+  const renderedVisitorIdExprs =
+    source.match(/(?<!key=)(?<!visitorDeviceId=)\{\s*[a-zA-Z0-9_?.]+\.visitorDeviceId\s*\}/g) ?? [];
+  assert.deepEqual(renderedVisitorIdExprs, []);
   assert.equal(source.includes('{alert.visitorDeviceId}'), false); // Never rendered in UI
   assert.equal(source.includes('{summary.visitorDeviceId}'), false); // Never rendered in UI
 });

@@ -25,9 +25,10 @@ test('RLS Fix Migration: file exists and is ordered after existing migrations', 
     .filter((f) => f.endsWith('.sql'))
     .sort();
 
-  assert.equal(files.includes(MIGRATION_FILENAME), true);
-  assert.equal(files.at(-1), MIGRATION_FILENAME);
-  assert.equal(files.includes('20261219000100_grant_submit_car_visitor_report_execute.sql'), true);
+  const idx100 = files.indexOf('20261219000100_grant_submit_car_visitor_report_execute.sql');
+  const idx200 = files.indexOf(MIGRATION_FILENAME);
+  assert.equal(idx100 >= 0, true);
+  assert.equal(idx200 > idx100, true);
 });
 
 test('RLS Fix Migration: defines private.is_active_card_owner(uuid) securely inside BEGIN/COMMIT', () => {

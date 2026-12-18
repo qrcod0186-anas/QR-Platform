@@ -4,6 +4,7 @@ import type {
   CardNotificationPreferencesInput,
   CardReservation,
   CardTypeId,
+  CarAlertVisitorDisplayCode,
   CarAlertVisitorSummary,
   CarVehicleProfileInput,
   CarVisitorAlert,
@@ -137,6 +138,9 @@ export interface DatabaseServicePort {
   fetchCarAlertVisitorSummary(
     alertId: string
   ): Promise<ServiceResult<CarAlertVisitorSummary>>;
+  fetchCarAlertVisitorDisplayCode(
+    alertId: string
+  ): Promise<ServiceResult<CarAlertVisitorDisplayCode>>;
   submitCarVisitorReport(
     input: SubmitCarVisitorReportInput
   ): Promise<ServiceResult<void>>;

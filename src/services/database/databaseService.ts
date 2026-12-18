@@ -4,6 +4,7 @@ import type {
   CardNotificationPreferencesInput,
   CardReservation,
   CardStatus,
+  CarAlertVisitorDisplayCode,
   CarAlertVisitorSummary,
   CarVehicleProfileInput,
   CarVisitorAlert,
@@ -1412,6 +1413,7 @@ export const ALLOWED_VISITOR_REPORT_CATEGORIES: readonly CarVisitorReportCategor
 
 export const MAX_VISITOR_REPORT_DETAILS_LENGTH = 2000;
 export const MAX_VISITOR_BLOCK_REASON_LENGTH = 500;
+export const CAR_VISITOR_DISPLAY_CODE_REGEX = /^QZ-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/;
 
 export interface CarVisitorAlertsClientLike {
   auth: {
@@ -1492,6 +1494,7 @@ export function normalizeCarAlertVisitorSummary(
 
   const visitorDeviceId = asNonEmptyString(unwrapped.visitor_device_id);
   const visitorCode = asNonEmptyString(unwrapped.visitor_code);
+  const displayCodeRaw = asNonEmptyString(unwrapped.display_code);
   const rawCount = unwrapped.previous_report_count;
 
   if (!visitorDeviceId || !visitorCode) {
@@ -1508,10 +1511,48 @@ export function normalizeCarAlertVisitorSummary(
     }
   }
 
-  return {
+  const result: CarAlertVisitorSummary = {
     visitorDeviceId,
     visitorCode,
     previousReportCount,
+  };
+
+  if (displayCodeRaw) {
+    const normalizedDisplayCode = displayCodeRaw.toUpperCase();
+    if (CAR_VISITOR_DISPLAY_CODE_REGEX.test(normalizedDisplayCode)) {
+      result.displayCode = normalizedDisplayCode;
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Extracts strictly allowed owner-visible fields from `get_car_alert_visitor_display_code`.
+ * Never reads or propagates visitor_key_hash, network_hash, or device_metadata.
+ */
+export function normalizeCarAlertVisitorDisplayCode(
+  raw: unknown
+): CarAlertVisitorDisplayCode | null {
+  const unwrapped = unwrapRpcPayload(raw);
+  if (!unwrapped) {
+    return null;
+  }
+
+  const visitorDeviceId = asNonEmptyString(unwrapped.visitor_device_id);
+  const displayCodeRaw = asNonEmptyString(unwrapped.display_code);
+  if (!visitorDeviceId || !displayCodeRaw) {
+    return null;
+  }
+
+  const displayCode = displayCodeRaw.toUpperCase();
+  if (!CAR_VISITOR_DISPLAY_CODE_REGEX.test(displayCode)) {
+    return null;
+  }
+
+  return {
+    visitorDeviceId,
+    displayCode,
   };
 }
 
@@ -1775,6 +1816,106 @@ export async function executeFetchCarAlertVisitorSummary(
       ok: false,
       errorCode: isNetworkErrorMessage(msg) ? 'NETWORK_ERROR' : 'RPC_ERROR',
       message: 'تعذر الاتصال بالخادم لجلب ملخص هوية الزائر.',
+    };
+  }
+}
+
+/**
+ * Fetches the short platform-unique display code via companion owner-only RPC
+ * `get_car_alert_visitor_display_code(p_alert_id)`.
+ * Gracefully reports `MIGRATION_REQUIRED` if the migration has not been applied yet.
+ */
+export async function executeFetchCarAlertVisitorDisplayCode(
+  client: DatabaseRpcClientLike | null,
+  alertId: string
+): Promise<ServiceResult<CarAlertVisitorDisplayCode>> {
+  const normalizedAlertId = alertId.trim();
+  if (!normalizedAlertId) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: 'معرّف التنبيه مطلوب لجلب الرمز المختصر للزائر.',
+    };
+  }
+
+  const authCheck = await ensureAuthenticatedRpcClient(client);
+  if (!authCheck.ok || !client) {
+    return {
+      ok: false,
+      errorCode: authCheck.errorCode,
+      message: authCheck.message,
+    };
+  }
+
+  try {
+    const { data, error } = await client.rpc('get_car_alert_visitor_display_code', {
+      p_alert_id: normalizedAlertId,
+    });
+
+    if (error) {
+      const code = (error.code ?? '').toUpperCase();
+      const message = (error.message ?? '').toLowerCase();
+
+      if (
+        code === 'PGRST202' ||
+        code === '42883' ||
+        message.includes('could not find the function') ||
+        (message.includes('function') && message.includes('does not exist'))
+      ) {
+        return {
+          ok: false,
+          errorCode: 'MIGRATION_REQUIRED',
+          message: 'دالة الرمز المختصر للزائر (get_car_alert_visitor_display_code) غير متاحة بعد على قاعدة البيانات.',
+        };
+      }
+
+      const mapped = mapRpcError(
+        error.code,
+        error.message,
+        'جلب الرمز المختصر للزائر'
+      );
+      return {
+        ok: false,
+        errorCode: mapped.errorCode,
+        message: mapped.message,
+      };
+    }
+
+    const unwrapped = unwrapRpcPayload(data);
+    if (unwrapped) {
+      const payloadError = extractFailureFromPayload(
+        unwrapped,
+        'جلب الرمز المختصر للزائر'
+      );
+      if (payloadError) {
+        return {
+          ok: false,
+          errorCode: payloadError.errorCode,
+          message: payloadError.message,
+        };
+      }
+    }
+
+    const normalized = normalizeCarAlertVisitorDisplayCode(data);
+    if (!normalized) {
+      return {
+        ok: false,
+        errorCode: 'RPC_INVALID_RESPONSE',
+        message: 'لم يتوفر رمز عرض مختصر صالح لهذا الزائر.',
+      };
+    }
+
+    return {
+      ok: true,
+      data: normalized,
+      message: 'تم جلب الرمز المختصر للزائر بنجاح.',
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    return {
+      ok: false,
+      errorCode: isNetworkErrorMessage(msg) ? 'NETWORK_ERROR' : 'RPC_ERROR',
+      message: 'تعذر الاتصال بالخادم لجلب الرمز المختصر للزائر.',
     };
   }
 }
@@ -2257,6 +2398,15 @@ class SupabaseDatabaseService implements DatabaseServicePort {
     alertId: string
   ): Promise<ServiceResult<CarAlertVisitorSummary>> {
     return executeFetchCarAlertVisitorSummary(
+      supabase as unknown as DatabaseRpcClientLike | null,
+      alertId
+    );
+  }
+
+  async fetchCarAlertVisitorDisplayCode(
+    alertId: string
+  ): Promise<ServiceResult<CarAlertVisitorDisplayCode>> {
+    return executeFetchCarAlertVisitorDisplayCode(
       supabase as unknown as DatabaseRpcClientLike | null,
       alertId
     );

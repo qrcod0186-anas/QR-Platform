@@ -135,7 +135,13 @@ export interface CarVisitorAlert {
 export interface CarAlertVisitorSummary {
   visitorDeviceId: string;
   visitorCode: string;
+  displayCode?: string;
   previousReportCount: number;
+}
+
+export interface CarAlertVisitorDisplayCode {
+  visitorDeviceId: string;
+  displayCode: string;
 }
 
 export interface SubmitCarVisitorReportInput {
