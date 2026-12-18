@@ -1,10 +1,15 @@
 import type {
+  BlockCarVisitorInput,
   CardNotificationPreferences,
   CardNotificationPreferencesInput,
   CardReservation,
   CardStatus,
+  CarAlertVisitorSummary,
   CarVehicleProfileInput,
+  CarVisitorAlert,
+  CarVisitorReportCategory,
   QrCard,
+  SubmitCarVisitorReportInput,
   VehicleProfile,
 } from '../../types/card.types';
 import type { DatabaseServicePort, ServiceErrorCode, ServiceResult } from '../../types/service.types';
@@ -1394,9 +1399,568 @@ export async function executeSaveCardNotificationPreferences(
   }
 }
 
+const CAR_VISITOR_ALERT_COLUMNS =
+  'id, card_id, visitor_device_id, alert_type, custom_details, status, created_at';
+
+export const ALLOWED_VISITOR_REPORT_CATEGORIES: readonly CarVisitorReportCategory[] = [
+  'spam',
+  'harassment',
+  'false_alert',
+  'automation',
+  'other',
+];
+
+export const MAX_VISITOR_REPORT_DETAILS_LENGTH = 2000;
+export const MAX_VISITOR_BLOCK_REASON_LENGTH = 500;
+
+export interface CarVisitorAlertsClientLike {
+  auth: {
+    getUser: () => Promise<{
+      data: { user: { id: string } | null };
+      error: { message: string } | null;
+    }>;
+  };
+  from: (table: string) => {
+    select: (columns: string) => {
+      eq: (column: string, value: string) => {
+        order: (
+          column: string,
+          opts?: { ascending?: boolean }
+        ) => PromiseLike<{
+          data: unknown[] | null;
+          error: { code?: string; message?: string } | null;
+        }>;
+      };
+    };
+  };
+}
+
+function parseTimestampMsSafe(iso: string): number {
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+/**
+ * Extracts strictly confirmed safe fields from a `public.qr_card_visitor_alerts` row.
+ * Never reads or propagates IP, network_hash, visitor_key_hash, fingerprints, serial, IMEI, or phone.
+ */
+export function normalizeCarVisitorAlertRow(
+  raw: unknown,
+  expectedCardId: string
+): CarVisitorAlert | null {
+  if (!isPlainRecord(raw)) {
+    return null;
+  }
+
+  const id = asNonEmptyString(raw.id);
+  const cardId = asNonEmptyString(raw.card_id);
+  const visitorDeviceId = asNonEmptyString(raw.visitor_device_id);
+  const alertType = asNonEmptyString(raw.alert_type) ?? 'other';
+  const status = asNonEmptyString(raw.status) ?? 'open';
+  const createdAt = asNonEmptyString(raw.created_at);
+
+  if (!id || !cardId || !visitorDeviceId || !createdAt) {
+    return null;
+  }
+
+  if (cardId !== expectedCardId) {
+    return null;
+  }
+
+  return {
+    id,
+    cardId,
+    visitorDeviceId,
+    alertType,
+    customDetails: asNullableString(raw.custom_details),
+    status,
+    createdAt,
+  };
+}
+
+/**
+ * Extracts strictly allowed owner-visible fields from `get_car_alert_visitor_summary`.
+ * Never reads or propagates technical device identifiers.
+ */
+export function normalizeCarAlertVisitorSummary(
+  raw: unknown
+): CarAlertVisitorSummary | null {
+  const unwrapped = unwrapRpcPayload(raw);
+  if (!unwrapped) {
+    return null;
+  }
+
+  const visitorDeviceId = asNonEmptyString(unwrapped.visitor_device_id);
+  const visitorCode = asNonEmptyString(unwrapped.visitor_code);
+  const rawCount = unwrapped.previous_report_count;
+
+  if (!visitorDeviceId || !visitorCode) {
+    return null;
+  }
+
+  let previousReportCount = 0;
+  if (typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0) {
+    previousReportCount = Math.floor(rawCount);
+  } else if (typeof rawCount === 'string' && rawCount.trim().length > 0) {
+    const parsed = Number(rawCount);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      previousReportCount = Math.floor(parsed);
+    }
+  }
+
+  return {
+    visitorDeviceId,
+    visitorCode,
+    previousReportCount,
+  };
+}
+
+export function validateCarVisitorReportInput(
+  input: SubmitCarVisitorReportInput
+): ServiceResult<{
+  cardId: string;
+  visitorDeviceId: string;
+  category: CarVisitorReportCategory;
+  details: string | null;
+}> {
+  const cardId = (input.cardId ?? '').trim();
+  const visitorDeviceId = (input.visitorDeviceId ?? '').trim();
+  const category = input.category;
+  const rawDetails = typeof input.details === 'string' ? input.details.trim() : '';
+
+  if (!cardId || !visitorDeviceId) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: 'معرّف الكارت أو الزائر غير مكتمل.',
+    };
+  }
+
+  if (!ALLOWED_VISITOR_REPORT_CATEGORIES.includes(category)) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: 'فئة البلاغ المختارة غير مدعومة.',
+    };
+  }
+
+  if (rawDetails.length > MAX_VISITOR_REPORT_DETAILS_LENGTH) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: `تفاصيل البلاغ يجب ألا تتجاوز ${MAX_VISITOR_REPORT_DETAILS_LENGTH} حرفًا.`,
+    };
+  }
+
+  return {
+    ok: true,
+    data: {
+      cardId,
+      visitorDeviceId,
+      category,
+      details: rawDetails.length > 0 ? rawDetails : null,
+    },
+    message: 'بيانات البلاغ صالحة.',
+  };
+}
+
+function mapVisitorTableError(
+  errorCodeRaw: string | undefined,
+  messageRaw: string | undefined,
+  contextLabel: string
+): { errorCode: ServiceErrorCode; message: string } {
+  const code = (errorCodeRaw ?? '').toUpperCase();
+  const message = (messageRaw ?? '').toLowerCase();
+
+  if (isNetworkErrorMessage(message)) {
+    return {
+      errorCode: 'NETWORK_ERROR',
+      message: `تعذر الاتصال بالخادم أثناء ${contextLabel}. تحقق من اتصال الإنترنت وحاول مرة أخرى.`,
+    };
+  }
+
+  if (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    message.includes('could not find the table') ||
+    (message.includes('relation') && message.includes('does not exist'))
+  ) {
+    return {
+      errorCode: 'MIGRATION_REQUIRED',
+      message: 'جدول تنبيهات زوار المركبة (qr_card_visitor_alerts) غير متاح حاليًا.',
+    };
+  }
+
+  if (
+    code === '42501' ||
+    message.includes('permission denied') ||
+    message.includes('row-level security') ||
+    message.includes('not owner') ||
+    message.includes('ownership')
+  ) {
+    return {
+      errorCode: 'RPC_ACCESS_DENIED',
+      message: 'لا تملك صلاحية الوصول إلى تنبيهات زوار هذا الكارت.',
+    };
+  }
+
+  if (
+    message.includes('not authenticated') ||
+    message.includes('jwt') ||
+    code === 'PGRST301' ||
+    code === '401'
+  ) {
+    return {
+      errorCode: 'UNAUTHENTICATED',
+      message: 'انتهت صلاحية الجلسة. يرجى تسجيل الدخول مجددًا.',
+    };
+  }
+
+  return {
+    errorCode: 'RPC_ERROR',
+    message: `تعذر ${contextLabel} حاليًا. يرجى المحاولة مرة أخرى.`,
+  };
+}
+
+/**
+ * Fetches visitor alerts for a specific card relying on existing RLS policies
+ * (`public.qr_card_visitor_alerts`), ordered newest-first.
+ */
+export async function executeFetchCarVisitorAlerts(
+  client: CarVisitorAlertsClientLike | null,
+  cardId: string
+): Promise<ServiceResult<CarVisitorAlert[]>> {
+  const normalizedCardId = cardId.trim();
+  if (!normalizedCardId) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: 'معرّف الكارت مطلوب لعرض تنبيهات الزوار.',
+    };
+  }
+
+  const authCheck = await ensureAuthenticatedRpcClient(
+    client as unknown as DatabaseRpcClientLike | null
+  );
+  if (!authCheck.ok || !client) {
+    return {
+      ok: false,
+      errorCode: authCheck.errorCode,
+      message: authCheck.message,
+    };
+  }
+
+  try {
+    const { data, error } = await client
+      .from('qr_card_visitor_alerts')
+      .select(CAR_VISITOR_ALERT_COLUMNS)
+      .eq('card_id', normalizedCardId)
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      const mapped = mapVisitorTableError(
+        error.code,
+        error.message,
+        'جلب تنبيهات زوار المركبة'
+      );
+      return {
+        ok: false,
+        errorCode: mapped.errorCode,
+        message: mapped.message,
+      };
+    }
+
+    const alerts: CarVisitorAlert[] = [];
+    for (const row of data ?? []) {
+      const normalized = normalizeCarVisitorAlertRow(row, normalizedCardId);
+      if (normalized) {
+        alerts.push(normalized);
+      }
+    }
+
+    alerts.sort(
+      (a, b) => parseTimestampMsSafe(b.createdAt) - parseTimestampMsSafe(a.createdAt)
+    );
+
+    return {
+      ok: true,
+      data: alerts,
+      message:
+        alerts.length === 0
+          ? 'لا توجد تنبيهات زوار مسجلة لهذا الكارت حاليًا.'
+          : 'تم جلب تنبيهات زوار المركبة بنجاح.',
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    return {
+      ok: false,
+      errorCode: isNetworkErrorMessage(msg) ? 'NETWORK_ERROR' : 'RPC_ERROR',
+      message: 'تعذر الاتصال بالخادم لجلب تنبيهات زوار المركبة.',
+    };
+  }
+}
+
+/**
+ * Fetches anonymized owner-safe visitor summary via `get_car_alert_visitor_summary(p_alert_id)`.
+ */
+export async function executeFetchCarAlertVisitorSummary(
+  client: DatabaseRpcClientLike | null,
+  alertId: string
+): Promise<ServiceResult<CarAlertVisitorSummary>> {
+  const normalizedAlertId = alertId.trim();
+  if (!normalizedAlertId) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: 'معرّف التنبيه مطلوب لجلب ملخص الزائر.',
+    };
+  }
+
+  const authCheck = await ensureAuthenticatedRpcClient(client);
+  if (!authCheck.ok || !client) {
+    return {
+      ok: false,
+      errorCode: authCheck.errorCode,
+      message: authCheck.message,
+    };
+  }
+
+  try {
+    const { data, error } = await client.rpc('get_car_alert_visitor_summary', {
+      p_alert_id: normalizedAlertId,
+    });
+
+    if (error) {
+      const mapped = mapRpcError(
+        error.code,
+        error.message,
+        'جلب ملخص هوية الزائر'
+      );
+      return {
+        ok: false,
+        errorCode: mapped.errorCode,
+        message: mapped.message,
+      };
+    }
+
+    const unwrapped = unwrapRpcPayload(data);
+    if (unwrapped) {
+      const payloadError = extractFailureFromPayload(unwrapped, 'جلب ملخص هوية الزائر');
+      if (payloadError) {
+        return {
+          ok: false,
+          errorCode: payloadError.errorCode,
+          message: payloadError.message,
+        };
+      }
+    }
+
+    const summary = normalizeCarAlertVisitorSummary(data);
+    if (!summary) {
+      return {
+        ok: false,
+        errorCode: 'RPC_INVALID_RESPONSE',
+        message: 'لم تتوفر بيانات ملخص الزائر لهذا التنبيه.',
+      };
+    }
+
+    return {
+      ok: true,
+      data: summary,
+      message: 'تم جلب ملخص الزائر بنجاح.',
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    return {
+      ok: false,
+      errorCode: isNetworkErrorMessage(msg) ? 'NETWORK_ERROR' : 'RPC_ERROR',
+      message: 'تعذر الاتصال بالخادم لجلب ملخص هوية الزائر.',
+    };
+  }
+}
+
+/**
+ * Submits a report about a car visitor via `submit_car_visitor_report`.
+ * Explicitly surfaces missing EXECUTE grant (`42501` / `PGRST202`) without faking success.
+ */
+export async function executeSubmitCarVisitorReport(
+  client: DatabaseRpcClientLike | null,
+  input: SubmitCarVisitorReportInput
+): Promise<ServiceResult<void>> {
+  const validated = validateCarVisitorReportInput(input);
+  if (!validated.ok || !validated.data) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: validated.message,
+    };
+  }
+
+  const authCheck = await ensureAuthenticatedRpcClient(client);
+  if (!authCheck.ok || !client) {
+    return {
+      ok: false,
+      errorCode: authCheck.errorCode,
+      message: authCheck.message,
+    };
+  }
+
+  const payload = validated.data;
+
+  try {
+    const { data, error } = await client.rpc('submit_car_visitor_report', {
+      p_card_id: payload.cardId,
+      p_visitor_device_id: payload.visitorDeviceId,
+      p_category: payload.category,
+      p_details: payload.details,
+    });
+
+    if (error) {
+      const code = (error.code ?? '').toUpperCase();
+      const message = (error.message ?? '').toLowerCase();
+
+      if (
+        code === '42501' ||
+        code === 'PGRST202' ||
+        code === '42883' ||
+        message.includes('permission denied') ||
+        message.includes('insufficient_privilege') ||
+        message.includes('could not find the function')
+      ) {
+        return {
+          ok: false,
+          errorCode: 'RPC_ACCESS_DENIED',
+          message:
+            'تعذر إرسال البلاغ لأن صلاحية تنفيذ الدالة (submit_car_visitor_report) غير مفعّلة حاليًا لدور authenticated على قاعدة البيانات. لم يتم تسجيل البلاغ؛ يرجى تطبيق ملف Migration المخصّص أولًا.',
+        };
+      }
+
+      const mapped = mapRpcError(error.code, error.message, 'إرسال البلاغ عن الزائر');
+      return {
+        ok: false,
+        errorCode: mapped.errorCode,
+        message: mapped.message,
+      };
+    }
+
+    const unwrapped = unwrapRpcPayload(data);
+    if (unwrapped) {
+      const payloadError = extractFailureFromPayload(
+        unwrapped,
+        'إرسال البلاغ عن الزائر'
+      );
+      if (payloadError) {
+        return {
+          ok: false,
+          errorCode: payloadError.errorCode,
+          message: payloadError.message,
+        };
+      }
+    }
+
+    return {
+      ok: true,
+      message: 'تم إرسال البلاغ عن الزائر بنجاح للمراجعة.',
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    return {
+      ok: false,
+      errorCode: isNetworkErrorMessage(msg) ? 'NETWORK_ERROR' : 'RPC_ERROR',
+      message: 'تعذر الاتصال بالخادم أثناء إرسال البلاغ. لم يتم تسجيل البلاغ.',
+    };
+  }
+}
+
+/**
+ * Locally blocks a visitor on the authenticated owner's specified card ONLY
+ * via `block_car_visitor_by_card_owner`. Never performs any global block.
+ */
+export async function executeBlockCarVisitorByCardOwner(
+  client: DatabaseRpcClientLike | null,
+  input: BlockCarVisitorInput
+): Promise<ServiceResult<void>> {
+  const cardId = (input.cardId ?? '').trim();
+  const visitorDeviceId = (input.visitorDeviceId ?? '').trim();
+  const rawReason = typeof input.reason === 'string' ? input.reason.trim() : '';
+
+  if (!cardId || !visitorDeviceId) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: 'معرّف الكارت أو الزائر غير مكتمل لتنفيذ الحظر المحلي.',
+    };
+  }
+
+  if (rawReason.length > MAX_VISITOR_BLOCK_REASON_LENGTH) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: `سبب الحظر يجب ألا يتجاوز ${MAX_VISITOR_BLOCK_REASON_LENGTH} حرفًا.`,
+    };
+  }
+
+  const authCheck = await ensureAuthenticatedRpcClient(client);
+  if (!authCheck.ok || !client) {
+    return {
+      ok: false,
+      errorCode: authCheck.errorCode,
+      message: authCheck.message,
+    };
+  }
+
+  try {
+    const { data, error } = await client.rpc('block_car_visitor_by_card_owner', {
+      p_card_id: cardId,
+      p_visitor_device_id: visitorDeviceId,
+      p_reason: rawReason.length > 0 ? rawReason : null,
+    });
+
+    if (error) {
+      const mapped = mapRpcError(
+        error.code,
+        error.message,
+        'حظر الزائر على هذا الكارت'
+      );
+      return {
+        ok: false,
+        errorCode: mapped.errorCode,
+        message: mapped.message,
+      };
+    }
+
+    const unwrapped = unwrapRpcPayload(data);
+    if (unwrapped) {
+      const payloadError = extractFailureFromPayload(
+        unwrapped,
+        'حظر الزائر على هذا الكارت'
+      );
+      if (payloadError) {
+        return {
+          ok: false,
+          errorCode: payloadError.errorCode,
+          message: payloadError.message,
+        };
+      }
+    }
+
+    return {
+      ok: true,
+      message: 'تم حظر الزائر على هذا الكارت فقط بنجاح. لن يؤثر ذلك على كروتك الأخرى.',
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    return {
+      ok: false,
+      errorCode: isNetworkErrorMessage(msg) ? 'NETWORK_ERROR' : 'RPC_ERROR',
+      message: 'تعذر الاتصال بالخادم لتنفيذ الحظر المحلي على هذا الكارت.',
+    };
+  }
+}
+
 /**
  * Supabase Database Repository (`get_my_cards`, reservation, activation, lifecycle RPCs,
- * and owner-scoped `qr_card_notification_preferences`).
+ * owner-scoped `qr_card_notification_preferences`, and car visitor management RPCs).
  * Never queries protected card tables (`qr_cards`, `card_activations`, `services`) directly.
  */
 class SupabaseDatabaseService implements DatabaseServicePort {
@@ -1679,6 +2243,40 @@ class SupabaseDatabaseService implements DatabaseServicePort {
           message: ownsCard ? 'تم التحقق من ملكية الكارت.' : 'الكارت غير مملوك للحساب الحالي.',
         };
       }
+    );
+  }
+
+  async fetchCarVisitorAlerts(cardId: string): Promise<ServiceResult<CarVisitorAlert[]>> {
+    return executeFetchCarVisitorAlerts(
+      supabase as unknown as CarVisitorAlertsClientLike | null,
+      cardId
+    );
+  }
+
+  async fetchCarAlertVisitorSummary(
+    alertId: string
+  ): Promise<ServiceResult<CarAlertVisitorSummary>> {
+    return executeFetchCarAlertVisitorSummary(
+      supabase as unknown as DatabaseRpcClientLike | null,
+      alertId
+    );
+  }
+
+  async submitCarVisitorReport(
+    input: SubmitCarVisitorReportInput
+  ): Promise<ServiceResult<void>> {
+    return executeSubmitCarVisitorReport(
+      supabase as unknown as DatabaseRpcClientLike | null,
+      input
+    );
+  }
+
+  async blockCarVisitorByCardOwner(
+    input: BlockCarVisitorInput
+  ): Promise<ServiceResult<void>> {
+    return executeBlockCarVisitorByCardOwner(
+      supabase as unknown as DatabaseRpcClientLike | null,
+      input
     );
   }
 }

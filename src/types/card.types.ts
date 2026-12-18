@@ -114,3 +114,40 @@ export interface CardSummaryMetrics {
   paused: number;
   gifted: number;
 }
+
+export type CarVisitorReportCategory =
+  | 'spam'
+  | 'harassment'
+  | 'false_alert'
+  | 'automation'
+  | 'other';
+
+export interface CarVisitorAlert {
+  id: string;
+  cardId: string;
+  visitorDeviceId: string;
+  alertType: string;
+  customDetails: string | null;
+  status: string;
+  createdAt: string;
+}
+
+export interface CarAlertVisitorSummary {
+  visitorDeviceId: string;
+  visitorCode: string;
+  previousReportCount: number;
+}
+
+export interface SubmitCarVisitorReportInput {
+  cardId: string;
+  visitorDeviceId: string;
+  category: CarVisitorReportCategory;
+  details?: string;
+}
+
+export interface BlockCarVisitorInput {
+  cardId: string;
+  visitorDeviceId: string;
+  reason?: string;
+}
+

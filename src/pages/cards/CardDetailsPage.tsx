@@ -13,6 +13,7 @@ import {
   UserMinus,
 } from 'lucide-react';
 import { CarVehicleProfileForm } from '../../components/cards/CarVehicleProfileForm';
+import { CarVisitorAlertsSection } from '../../components/cards/CarVisitorAlertsSection';
 import { CardTypeIcon } from '../../components/cards/CardTypeIcon';
 import { AlertBanner } from '../../components/ui/AlertBanner';
 import { Button } from '../../components/ui/Button';
@@ -557,6 +558,14 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
           />
         </div>
       </SurfaceCard>
+
+      {isVehicleCard && (
+        <CarVisitorAlertsSection
+          cardId={card.id}
+          cardSerialNumber={card.serialNumber}
+          isCardLocked={statusMeta.isAdminLocked}
+        />
+      )}
 
       {/* Card Lifecycle Danger / Ownership Actions */}
       {(statusMeta.canUserDeactivate || statusMeta.canUserRelinquish) && (

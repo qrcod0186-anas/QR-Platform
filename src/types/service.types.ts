@@ -1,10 +1,14 @@
 import type {
+  BlockCarVisitorInput,
   CardNotificationPreferences,
   CardNotificationPreferencesInput,
   CardReservation,
   CardTypeId,
+  CarAlertVisitorSummary,
   CarVehicleProfileInput,
+  CarVisitorAlert,
   QrCard,
+  SubmitCarVisitorReportInput,
 } from './card.types';
 import type {
   ForgotPasswordPayload,
@@ -129,6 +133,16 @@ export interface DatabaseServicePort {
     cardId: string,
     preferences: CardNotificationPreferencesInput
   ): Promise<ServiceResult<CardNotificationPreferences>>;
+  fetchCarVisitorAlerts(cardId: string): Promise<ServiceResult<CarVisitorAlert[]>>;
+  fetchCarAlertVisitorSummary(
+    alertId: string
+  ): Promise<ServiceResult<CarAlertVisitorSummary>>;
+  submitCarVisitorReport(
+    input: SubmitCarVisitorReportInput
+  ): Promise<ServiceResult<void>>;
+  blockCarVisitorByCardOwner(
+    input: BlockCarVisitorInput
+  ): Promise<ServiceResult<void>>;
 }
 
 export type CameraAvailability =
