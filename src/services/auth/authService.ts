@@ -12,7 +12,7 @@ import type {
   RegisterPayload,
   UserProfile,
 } from '../../types/user.types';
-import { isValidEmail, normalizePhoneToE164 } from '../../utils/validators';
+import { normalizePhoneToE164 } from '../../utils/validators';
 import { deviceService } from '../platform/deviceService';
 import { supabase, supabaseConfigStatus } from '../supabase/supabaseClient';
 
@@ -199,11 +199,80 @@ function classifyPostgrestProfileError(error: {
   };
 }
 
+export interface ProfileDbErrorLike {
+  code?: string;
+  message?: string;
+  details?: string | null;
+}
+
+export interface ProfileClientLike {
+  auth: {
+    getUser: () => Promise<{
+      data: { user: User | null };
+      error: { message?: string } | null;
+    }>;
+  };
+  from: (table: string) => {
+    select: (columns: string) => {
+      eq: (column: string, value: string) => {
+        maybeSingle: () => PromiseLike<{
+          data: unknown;
+          error: ProfileDbErrorLike | null;
+        }>;
+      };
+    };
+    update: (payload: Record<string, unknown>) => {
+      eq: (column: string, value: string) => {
+        select: (columns: string) => {
+          maybeSingle: () => PromiseLike<{
+            data: unknown;
+            error: ProfileDbErrorLike | null;
+          }>;
+        };
+      };
+    };
+  };
+}
+
+function classifyProfileUpdateError(
+  error: ProfileDbErrorLike,
+  fallbackMessage: string
+): { code: ServiceErrorCode; message: string } {
+  const code = error.code ?? '';
+  const message = error.message ?? '';
+  const lower = message.toLowerCase();
+
+  if (isNetworkErrorMessage(message)) {
+    return {
+      code: 'NETWORK_ERROR',
+      message: 'تعذر الاتصال بقاعدة البيانات. تحقق من اتصال الإنترنت وحاول مرة أخرى.',
+    };
+  }
+
+  if (
+    code === '42501' ||
+    lower.includes('permission denied') ||
+    lower.includes('insufficient_privilege') ||
+    lower.includes('row-level security')
+  ) {
+    return {
+      code: 'PROFILE_ACCESS_DENIED',
+      message: 'رفضت قاعدة البيانات تعديل هذا الحقل بسبب صلاحيات الوصول (RLS).',
+    };
+  }
+
+  return {
+    code: 'PROFILE_QUERY_ERROR',
+    message: code ? `${fallbackMessage} (رمز الخطأ: ${code}).` : fallbackMessage,
+  };
+}
+
 async function resolveActiveProfile(
   authUser: User,
-  retryForTrigger = false
+  retryForTrigger = false,
+  client: ProfileClientLike | null = supabase as unknown as ProfileClientLike | null
 ): Promise<AuthSessionSnapshot> {
-  if (!supabase) {
+  if (!client) {
     return {
       status: 'unauthenticated',
       user: null,
@@ -213,7 +282,7 @@ async function resolveActiveProfile(
   }
 
   try {
-    let { data, error } = await supabase
+    let { data, error } = await client
       .from('profiles')
       .select('*')
       .eq('id', authUser.id)
@@ -221,7 +290,7 @@ async function resolveActiveProfile(
 
     if (!error && !data && retryForTrigger) {
       await new Promise((r) => window.setTimeout(r, 600));
-      const retryRes = await supabase
+      const retryRes = await client
         .from('profiles')
         .select('*')
         .eq('id', authUser.id)
@@ -265,6 +334,174 @@ async function resolveActiveProfile(
       user: null,
       errorCode: isNetworkErrorMessage(msg) ? 'NETWORK_ERROR' : 'PROFILE_QUERY_ERROR',
       message: 'حدث خطأ غير متوقع أثناء التحقق من ملف الحساب.',
+    };
+  }
+}
+
+export async function executeUpdateProfileDisplayName(
+  client: ProfileClientLike | null,
+  displayName: string
+): Promise<ServiceResult<UserProfile>> {
+  if (!client) {
+    return {
+      ok: false,
+      errorCode: 'ENV_NOT_CONFIGURED',
+      message: 'إعدادات Supabase غير مهيأة.',
+    };
+  }
+
+  const trimmed = displayName.trim();
+  if (trimmed.length < 3 || trimmed.length > 80) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: 'يجب أن يتراوح الاسم بين 3 و80 حرفًا.',
+    };
+  }
+
+  try {
+    const { data: userRes, error: userErr } = await client.auth.getUser();
+    if (userErr || !userRes.user) {
+      return {
+        ok: false,
+        errorCode: 'UNAUTHENTICATED',
+        message: 'انتهت جلسة المستخدم. يرجى تسجيل الدخول مجددًا.',
+      };
+    }
+
+    const { data: updatedRow, error: profileError } = await client
+      .from('profiles')
+      .update({ display_name: trimmed })
+      .eq('id', userRes.user.id)
+      .select('id, display_name')
+      .maybeSingle();
+
+    if (profileError) {
+      const mapped = classifyProfileUpdateError(
+        profileError,
+        'تعذر حفظ الاسم في سجل الملف الشخصي.'
+      );
+      return {
+        ok: false,
+        errorCode: mapped.code,
+        message: mapped.message,
+      };
+    }
+
+    if (!updatedRow) {
+      return {
+        ok: false,
+        errorCode: 'PROFILE_ACCESS_DENIED',
+        message: 'لم يتم تأكيد حفظ الاسم في قاعدة البيانات. تحقق من صلاحيات الحساب.',
+      };
+    }
+
+    const snapshot = await resolveActiveProfile(userRes.user, false, client);
+    if (snapshot.status !== 'authenticated' || !snapshot.user) {
+      return {
+        ok: false,
+        errorCode: snapshot.errorCode ?? 'PROFILE_QUERY_ERROR',
+        message: 'تم حفظ الاسم، لكن تعذر إعادة تحميل بيانات الملف الشخصي.',
+      };
+    }
+
+    return {
+      ok: true,
+      data: snapshot.user,
+      message: 'تم تحديث الاسم بنجاح.',
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    return {
+      ok: false,
+      errorCode: isNetworkErrorMessage(msg) ? 'NETWORK_ERROR' : 'UNKNOWN',
+      message: isNetworkErrorMessage(msg)
+        ? 'تعذر الاتصال بالخادم لتحديث الاسم. تحقق من اتصال الإنترنت.'
+        : 'حدث خطأ غير متوقع أثناء تحديث الاسم.',
+    };
+  }
+}
+
+export async function executeUpdateProfilePhone(
+  client: ProfileClientLike | null,
+  phoneE164: string
+): Promise<ServiceResult<UserProfile>> {
+  if (!client) {
+    return {
+      ok: false,
+      errorCode: 'ENV_NOT_CONFIGURED',
+      message: 'إعدادات Supabase غير مهيأة.',
+    };
+  }
+
+  const normalized = normalizePhoneToE164(phoneE164);
+  if (!normalized) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: 'يرجى إدخال رقم الجوال بالصيغة الدولية الصحيحة (مثال: +966500000000 أو +201012345678).',
+    };
+  }
+
+  try {
+    const { data: userRes, error: userErr } = await client.auth.getUser();
+    if (userErr || !userRes.user) {
+      return {
+        ok: false,
+        errorCode: 'UNAUTHENTICATED',
+        message: 'انتهت جلسة المستخدم. يرجى تسجيل الدخول مجددًا.',
+      };
+    }
+
+    const { data: updatedRow, error: profileError } = await client
+      .from('profiles')
+      .update({ phone_e164: normalized })
+      .eq('id', userRes.user.id)
+      .select('id, phone_e164')
+      .maybeSingle();
+
+    if (profileError) {
+      const mapped = classifyProfileUpdateError(
+        profileError,
+        'تعذر حفظ رقم الجوال في سجل الملف الشخصي.'
+      );
+      return {
+        ok: false,
+        errorCode: mapped.code,
+        message: mapped.message,
+      };
+    }
+
+    if (!updatedRow) {
+      return {
+        ok: false,
+        errorCode: 'PROFILE_ACCESS_DENIED',
+        message: 'لم يتم تأكيد حفظ رقم الجوال في قاعدة البيانات. تحقق من صلاحيات الحساب.',
+      };
+    }
+
+    const snapshot = await resolveActiveProfile(userRes.user, false, client);
+    if (snapshot.status !== 'authenticated' || !snapshot.user) {
+      return {
+        ok: false,
+        errorCode: snapshot.errorCode ?? 'PROFILE_QUERY_ERROR',
+        message: 'تم حفظ رقم الجوال، لكن تعذر إعادة تحميل بيانات الملف الشخصي.',
+      };
+    }
+
+    return {
+      ok: true,
+      data: snapshot.user,
+      message: 'تم تحديث رقم الجوال بنجاح.',
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    return {
+      ok: false,
+      errorCode: isNetworkErrorMessage(msg) ? 'NETWORK_ERROR' : 'UNKNOWN',
+      message: isNetworkErrorMessage(msg)
+        ? 'تعذر الاتصال بالخادم لتحديث رقم الجوال. تحقق من اتصال الإنترنت.'
+        : 'حدث خطأ غير متوقع أثناء تحديث رقم الجوال.',
     };
   }
 }
@@ -694,261 +931,17 @@ class SupabaseAuthService implements AuthServicePort {
   }
 
   async updateDisplayName(displayName: string): Promise<ServiceResult<UserProfile>> {
-    if (!supabase) {
-      return {
-        ok: false,
-        errorCode: 'ENV_NOT_CONFIGURED',
-        message: 'إعدادات Supabase غير مهيأة.',
-      };
-    }
-
-    const trimmed = displayName.trim();
-    if (trimmed.length < 3 || trimmed.length > 80) {
-      return {
-        ok: false,
-        errorCode: 'INVALID_INPUT',
-        message: 'يجب أن يتراوح الاسم بين 3 و80 حرفًا.',
-      };
-    }
-
-    try {
-      const { data: userRes, error: userErr } = await supabase.auth.getUser();
-      if (userErr || !userRes.user) {
-        return {
-          ok: false,
-          errorCode: 'UNAUTHENTICATED',
-          message: 'انتهت جلسة المستخدم. يرجى تسجيل الدخول مجددًا.',
-        };
-      }
-
-      const { error: profileError } = await supabase
-        .from('profiles')
-        .update({ display_name: trimmed })
-        .eq('id', userRes.user.id);
-
-      if (profileError) {
-        return {
-          ok: false,
-          errorCode:
-            profileError.code === '42501' ? 'PROFILE_ACCESS_DENIED' : 'PROFILE_QUERY_ERROR',
-          message: 'تعذر حفظ الاسم في سجل الملف الشخصي.',
-        };
-      }
-
-      const { data: updatedAuth, error: authErr } = await supabase.auth.updateUser({
-        data: {
-          full_name: trimmed,
-          display_name: trimmed,
-        },
-      });
-
-      const targetUser = updatedAuth.user ?? userRes.user;
-      if (authErr) {
-        // Profile was updated; keep user refreshed from DB
-        const snap = await resolveActiveProfile(userRes.user);
-        if (snap.status === 'authenticated' && snap.user) {
-          return {
-            ok: true,
-            data: snap.user,
-            message: 'تم تحديث الاسم في ملفك الشخصي.',
-          };
-        }
-      }
-
-      const snapshot = await resolveActiveProfile(targetUser);
-      if (snapshot.status !== 'authenticated' || !snapshot.user) {
-        return {
-          ok: false,
-          errorCode: 'PROFILE_QUERY_ERROR',
-          message: 'تم حفظ الاسم، لكن تعذر إعادة قراءة الملف الشخصي.',
-        };
-      }
-
-      return {
-        ok: true,
-        data: snapshot.user,
-        message: 'تم تحديث الاسم بنجاح.',
-      };
-    } catch {
-      return {
-        ok: false,
-        errorCode: 'NETWORK_ERROR',
-        message: 'تعذر الاتصال بالخادم لتحديث الاسم.',
-      };
-    }
+    return executeUpdateProfileDisplayName(
+      supabase as unknown as ProfileClientLike | null,
+      displayName
+    );
   }
 
-  async requestPhoneUpdate(phoneE164: string): Promise<ServiceResult<{ pendingPhone: string }>> {
-    if (!supabase) {
-      return {
-        ok: false,
-        errorCode: 'ENV_NOT_CONFIGURED',
-        message: 'إعدادات Supabase غير مهيأة.',
-      };
-    }
-
-    const normalized = normalizePhoneToE164(phoneE164);
-    if (!normalized) {
-      return {
-        ok: false,
-        errorCode: 'INVALID_INPUT',
-        message: 'يرجى إدخال رقم الجوال بالصيغة الدولية الصحيحة (مثال: +966500000000).',
-      };
-    }
-
-    try {
-      const { error } = await supabase.auth.updateUser({
-        phone: normalized,
-      });
-
-      if (error) {
-        const mapped = mapSupabaseAuthError(error.message);
-        return {
-          ok: false,
-          errorCode: mapped.code,
-          message: mapped.message,
-        };
-      }
-
-      return {
-        ok: true,
-        requiresVerification: true,
-        data: { pendingPhone: normalized },
-        message:
-          'تم إرسال رمز التحقق (OTP) إلى رقم الجوال الجديد. لن يُعتمد الرقم حتى يتم تأكيد الرمز.',
-      };
-    } catch {
-      return {
-        ok: false,
-        errorCode: 'NETWORK_ERROR',
-        message: 'تعذر الاتصال بالخادم لإرسال رمز التحقق للهاتف.',
-      };
-    }
-  }
-
-  async verifyPhoneUpdateOtp(
-    phoneE164: string,
-    otpToken: string
-  ): Promise<ServiceResult<UserProfile>> {
-    if (!supabase) {
-      return {
-        ok: false,
-        errorCode: 'ENV_NOT_CONFIGURED',
-        message: 'إعدادات Supabase غير مهيأة.',
-      };
-    }
-
-    const normalized = normalizePhoneToE164(phoneE164);
-    const cleanedOtp = otpToken.trim();
-    if (!normalized || cleanedOtp.length < 4) {
-      return {
-        ok: false,
-        errorCode: 'INVALID_INPUT',
-        message: 'يرجى إدخال رمز التحقق OTP بشكل صحيح.',
-      };
-    }
-
-    try {
-      const { data, error } = await supabase.auth.verifyOtp({
-        phone: normalized,
-        token: cleanedOtp,
-        type: 'phone_change',
-      });
-
-      if (error || !data.user) {
-        return {
-          ok: false,
-          errorCode: 'INVALID_CREDENTIALS',
-          message: 'رمز التحقق غير صحيح أو منتهي الصلاحية. لم يتم تعديل رقم الهاتف.',
-        };
-      }
-
-      // Sync verified phone to public.profiles only after OTP succeeds
-      const { error: profileError } = await supabase
-        .from('profiles')
-        .update({ phone_e164: normalized })
-        .eq('id', data.user.id);
-
-      if (profileError) {
-        return {
-          ok: false,
-          errorCode: 'PROFILE_QUERY_ERROR',
-          message:
-            'تم التحقق من الرقم في نظام المصادقة، لكن تعذر مزامنته مع سجل الملف الشخصي (RLS/صلاحيات).',
-        };
-      }
-
-      const snapshot = await resolveActiveProfile(data.user);
-      if (snapshot.status !== 'authenticated' || !snapshot.user) {
-        return {
-          ok: false,
-          errorCode: 'PROFILE_QUERY_ERROR',
-          message: 'تم تأكيد الرقم، لكن تعذر تحديث عرض الملف الشخصي.',
-        };
-      }
-
-      return {
-        ok: true,
-        data: snapshot.user,
-        message: 'تم التحقق من رقم الجوال الجديد واعتماده في حسابك بنجاح.',
-      };
-    } catch {
-      return {
-        ok: false,
-        errorCode: 'NETWORK_ERROR',
-        message: 'تعذر الاتصال بالخادم للتحقق من رمز OTP.',
-      };
-    }
-  }
-
-  async requestEmailUpdate(newEmail: string): Promise<ServiceResult<{ pendingEmail: string }>> {
-    if (!supabase) {
-      return {
-        ok: false,
-        errorCode: 'ENV_NOT_CONFIGURED',
-        message: 'إعدادات Supabase غير مهيأة.',
-      };
-    }
-
-    const trimmed = newEmail.trim().toLowerCase();
-    if (!isValidEmail(trimmed)) {
-      return {
-        ok: false,
-        errorCode: 'INVALID_INPUT',
-        message: 'يرجى إدخال بريد إلكتروني صحيح.',
-      };
-    }
-
-    try {
-      const emailRedirectTo = typeof window !== 'undefined' ? window.location.origin : undefined;
-      const { data, error } = await supabase.auth.updateUser(
-        { email: trimmed },
-        emailRedirectTo ? { emailRedirectTo } : undefined
-      );
-
-      if (error) {
-        const mapped = mapSupabaseAuthError(error.message);
-        return {
-          ok: false,
-          errorCode: mapped.code,
-          message: mapped.message,
-        };
-      }
-
-      return {
-        ok: true,
-        requiresVerification: true,
-        data: { pendingEmail: data.user?.new_email ?? trimmed },
-        message:
-          'تم إرسال رابط تأكيد البريد الإلكتروني الجديد. لن يتغير البريد المعتمد قبل فتح الرابط وإتمام التأكيد.',
-      };
-    } catch {
-      return {
-        ok: false,
-        errorCode: 'NETWORK_ERROR',
-        message: 'تعذر الاتصال بالخادم لطلب تغيير البريد الإلكتروني.',
-      };
-    }
+  async updatePhoneNumber(phoneE164: string): Promise<ServiceResult<UserProfile>> {
+    return executeUpdateProfilePhone(
+      supabase as unknown as ProfileClientLike | null,
+      phoneE164
+    );
   }
 
   async deleteAccountPermanently(payload: {

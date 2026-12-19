@@ -1,14 +1,12 @@
 import React, { useState } from 'react';
 import {
   Bell,
-  CheckCircle2,
   Edit3,
   LogOut,
   Mail,
   MapPin,
   Phone,
   Settings,
-  ShieldCheck,
   User as UserIcon,
 } from 'lucide-react';
 import { AlertBanner } from '../../components/ui/AlertBanner';
@@ -21,6 +19,7 @@ import type { CardSummaryMetrics } from '../../types/card.types';
 import type { AppRoute } from '../../types/navigation.types';
 import type { UserProfile } from '../../types/user.types';
 import { formatArabicDate } from '../../utils/formatters';
+import { normalizePhoneToE164 } from '../../utils/validators';
 
 interface ProfilePageProps {
   user: UserProfile;
@@ -39,13 +38,11 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   onProfileUpdated,
   onSignOut,
 }) => {
-  const [editModal, setEditModal] = useState<'name' | 'phone' | 'email' | null>(null);
+  const [editModal, setEditModal] = useState<'name' | 'phone' | null>(null);
   const [nameInput, setNameInput] = useState(user.fullName);
   const [phoneInput, setPhoneInput] = useState(user.phone);
-  const [phoneOtpStep, setPhoneOtpStep] = useState<{ pendingPhone: string } | null>(null);
-  const [otpInput, setOtpInput] = useState('');
-  const [emailInput, setEmailInput] = useState(user.email);
   const [isSaving, setIsSaving] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error' | 'info' | 'warning';
     title: string;
@@ -54,31 +51,32 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 
   const openNameEditor = () => {
     setNameInput(user.fullName);
+    setModalError(null);
     setFeedback(null);
     setEditModal('name');
   };
 
   const openPhoneEditor = () => {
     setPhoneInput(user.phone);
-    setPhoneOtpStep(null);
-    setOtpInput('');
+    setModalError(null);
     setFeedback(null);
     setEditModal('phone');
-  };
-
-  const openEmailEditor = () => {
-    setEmailInput(user.email);
-    setFeedback(null);
-    setEditModal('email');
   };
 
   const handleSaveName = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSaving) return;
+    const trimmed = nameInput.trim();
+    if (trimmed.length < 3 || trimmed.length > 80) {
+      setModalError('يجب أن يتراوح الاسم بين 3 و80 حرفًا.');
+      return;
+    }
+
     setIsSaving(true);
+    setModalError(null);
     setFeedback(null);
     try {
-      const res = await authService.updateDisplayName(nameInput);
+      const res = await authService.updateDisplayName(trimmed);
       if (res.ok) {
         await onProfileUpdated();
         setEditModal(null);
@@ -88,6 +86,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           message: res.message,
         });
       } else {
+        setModalError(res.message);
         setFeedback({
           type: 'error',
           title: 'تعذر تحديث الاسم',
@@ -99,83 +98,35 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     }
   };
 
-  const handleRequestPhoneOtp = async (e: React.FormEvent) => {
+  const handleSavePhone = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSaving) return;
-    setIsSaving(true);
-    setFeedback(null);
-    try {
-      const res = await authService.requestPhoneUpdate(phoneInput);
-      if (res.ok && res.data) {
-        setPhoneOtpStep({ pendingPhone: res.data.pendingPhone });
-        setFeedback({
-          type: 'info',
-          title: 'تم إرسال رمز التحقق',
-          message: res.message,
-        });
-      } else {
-        setFeedback({
-          type: 'error',
-          title: 'تعذر بدء تحديث رقم الجوال',
-          message: res.message,
-        });
-      }
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
-  const handleVerifyPhoneOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isSaving || !phoneOtpStep) return;
-    setIsSaving(true);
-    setFeedback(null);
-    try {
-      const res = await authService.verifyPhoneUpdateOtp(
-        phoneOtpStep.pendingPhone,
-        otpInput
+    const normalized = normalizePhoneToE164(phoneInput);
+    if (!normalized) {
+      setModalError(
+        'يرجى إدخال رقم الجوال بالصيغة الدولية الصحيحة (مثال: +966500000000 أو +201012345678).'
       );
+      return;
+    }
+
+    setIsSaving(true);
+    setModalError(null);
+    setFeedback(null);
+    try {
+      const res = await authService.updatePhoneNumber(normalized);
       if (res.ok) {
         await onProfileUpdated();
         setEditModal(null);
-        setPhoneOtpStep(null);
-        setOtpInput('');
         setFeedback({
           type: 'success',
-          title: 'تم توثيق وحفظ رقم الجوال',
+          title: 'تم تحديث رقم الجوال',
           message: res.message,
         });
       } else {
+        setModalError(res.message);
         setFeedback({
           type: 'error',
-          title: 'فشل التحقق من الرمز',
-          message: res.message,
-        });
-      }
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
-  const handleRequestEmailUpdate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isSaving) return;
-    setIsSaving(true);
-    setFeedback(null);
-    try {
-      const res = await authService.requestEmailUpdate(emailInput);
-      if (res.ok) {
-        await onProfileUpdated();
-        setEditModal(null);
-        setFeedback({
-          type: 'info',
-          title: 'تأكيد البريد الإلكتروني الجديد مطلوب',
-          message: res.message,
-        });
-      } else {
-        setFeedback({
-          type: 'error',
-          title: 'تعذر طلب تغيير البريد الإلكتروني',
+          title: 'تعذر تحديث رقم الجوال',
           message: res.message,
         });
       }
@@ -237,23 +188,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 <span>البريد الإلكتروني</span>
               </dt>
               <dd className="text-end space-y-1">
-                <div className="flex items-center justify-end gap-2">
-                  <span className="font-semibold text-[#F5F0E1]" dir="ltr">
-                    {user.email}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={openEmailEditor}
-                    className="text-xs font-bold text-[#E5C76B] hover:text-[#F3D578] hover:underline cursor-pointer"
-                  >
-                    تغيير
-                  </button>
-                </div>
-                {user.pendingEmail && (
-                  <span className="block text-xs text-amber-300" dir="ltr">
-                    بانتظار تأكيد: {user.pendingEmail}
-                  </span>
-                )}
+                <span className="font-semibold text-[#F5F0E1]" dir="ltr">
+                  {user.email}
+                </span>
               </dd>
             </div>
 
@@ -275,14 +212,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                     تحديث
                   </button>
                 </div>
-                {user.pendingPhone && (
-                  <span className="block text-xs text-amber-300" dir="ltr">
-                    بانتظار توثيق OTP: {user.pendingPhone}
-                  </span>
-                )}
                 {user.phoneSource === 'metadata_temp' && (
                   <span className="block text-xs text-[#F3D578]">
-                    عرض مؤقت من بيانات التسجيل — يرجى التحديث والتوثيق عبر OTP
+                    عرض مؤقت من بيانات التسجيل — يرجى التحديث لحفظه في ملفك الشخصي
                   </span>
                 )}
               </dd>
@@ -354,11 +286,17 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       <ModalSheet
         isOpen={editModal === 'name'}
         onClose={() => {
-          if (!isSaving) setEditModal(null);
+          if (!isSaving) {
+            setModalError(null);
+            setEditModal(null);
+          }
         }}
         title="تعديل الاسم الكامل"
       >
         <form onSubmit={handleSaveName} className="space-y-4" noValidate>
+          {modalError && (
+            <AlertBanner variant="error" title="تعذر تحديث الاسم" message={modalError} />
+          )}
           <TextInput
             id="profile-edit-name"
             label="الاسم الكامل"
@@ -371,7 +309,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             <Button
               type="button"
               variant="outline"
-              onClick={() => setEditModal(null)}
+              onClick={() => {
+                setModalError(null);
+                setEditModal(null);
+              }}
               disabled={isSaving}
             >
               إلغاء
@@ -383,123 +324,45 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         </form>
       </ModalSheet>
 
-      {/* Edit Phone + OTP Verification Modal */}
+      {/* Edit Phone Modal (direct save to public.profiles.phone_e164 without OTP) */}
       <ModalSheet
         isOpen={editModal === 'phone'}
         onClose={() => {
-          if (!isSaving) setEditModal(null);
+          if (!isSaving) {
+            setModalError(null);
+            setEditModal(null);
+          }
         }}
-        title="تحديث رقم الجوال وتوثيقه"
+        title="تحديث رقم الجوال"
       >
-        {!phoneOtpStep ? (
-          <form onSubmit={handleRequestPhoneOtp} className="space-y-4" noValidate>
-            <AlertBanner
-              variant="info"
-              title="التحقق عبر رمز OTP مطلوب"
-              message="لحماية حسابك، يُرسل رمز تحقق عبر رسالة نصية إلى الرقم الجديد ولا يُعتمد الرقم قبل تأكيد الرمز."
-            />
-            <TextInput
-              id="profile-edit-phone"
-              label="رقم الجوال الجديد"
-              dir="ltr"
-              placeholder="+201001234567"
-              value={phoneInput}
-              onChange={(e) => setPhoneInput(e.target.value)}
-              disabled={isSaving}
-            />
-            <div className="flex justify-end gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setEditModal(null)}
-                disabled={isSaving}
-              >
-                إلغاء
-              </Button>
-              <Button
-                type="submit"
-                isLoading={isSaving}
-                leadingIcon={<ShieldCheck className="h-4 w-4" aria-hidden="true" />}
-              >
-                إرسال رمز التحقق
-              </Button>
-            </div>
-          </form>
-        ) : (
-          <form onSubmit={handleVerifyPhoneOtp} className="space-y-4" noValidate>
-            <AlertBanner
-              variant="info"
-              title="أدخل رمز التحقق المرسل"
-              message={`تم إرسال رمز تحقق إلى ${phoneOtpStep.pendingPhone}. أدخل الرمز لإتمام توثيق الرقم.`}
-            />
-            <TextInput
-              id="profile-phone-otp"
-              label="رمز التحقق (OTP)"
-              dir="ltr"
-              placeholder="123456"
-              value={otpInput}
-              onChange={(e) => setOtpInput(e.target.value)}
-              disabled={isSaving}
-            />
-            <div className="flex justify-between gap-2">
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={() => {
-                  setPhoneOtpStep(null);
-                  setOtpInput('');
-                }}
-                disabled={isSaving}
-              >
-                تعديل الرقم
-              </Button>
-              <Button
-                type="submit"
-                isLoading={isSaving}
-                leadingIcon={<CheckCircle2 className="h-4 w-4" aria-hidden="true" />}
-              >
-                تأكيد وتحديث الرقم
-              </Button>
-            </div>
-          </form>
-        )}
-      </ModalSheet>
-
-      {/* Edit Email Modal */}
-      <ModalSheet
-        isOpen={editModal === 'email'}
-        onClose={() => {
-          if (!isSaving) setEditModal(null);
-        }}
-        title="تغيير البريد الإلكتروني"
-      >
-        <form onSubmit={handleRequestEmailUpdate} className="space-y-4" noValidate>
-          <AlertBanner
-            variant="info"
-            title="يتطلب تأكيد البريد الجديد"
-            message="بعد إرسال الطلب ستصلك رسالة تأكيد إلى البريد الإلكتروني الجديد، ولن يتغير البريد الفعلي حتى تضغط رابط التفعيل."
-          />
+        <form onSubmit={handleSavePhone} className="space-y-4" noValidate>
+          {modalError && (
+            <AlertBanner variant="error" title="تعذر تحديث رقم الجوال" message={modalError} />
+          )}
           <TextInput
-            id="profile-edit-email"
-            type="email"
-            label="البريد الإلكتروني الجديد"
+            id="profile-edit-phone"
+            label="رقم الجوال"
             dir="ltr"
-            placeholder="name@example.com"
-            value={emailInput}
-            onChange={(e) => setEmailInput(e.target.value)}
+            placeholder="+201001234567"
+            hint="أدخل الرقم بالصيغة الدولية (مثال: +201001234567 أو +966500000000)."
+            value={phoneInput}
+            onChange={(e) => setPhoneInput(e.target.value)}
             disabled={isSaving}
           />
           <div className="flex justify-end gap-2">
             <Button
               type="button"
               variant="outline"
-              onClick={() => setEditModal(null)}
+              onClick={() => {
+                setModalError(null);
+                setEditModal(null);
+              }}
               disabled={isSaving}
             >
               إلغاء
             </Button>
             <Button type="submit" isLoading={isSaving}>
-              إرسال رابط التأكيد
+              حفظ رقم الجوال
             </Button>
           </div>
         </form>

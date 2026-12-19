@@ -101,9 +101,7 @@ export interface AuthServicePort {
   signUp(payload: RegisterPayload): Promise<ServiceResult<UserProfile>>;
   requestPasswordReset(payload: ForgotPasswordPayload): Promise<ServiceResult<void>>;
   updateDisplayName(displayName: string): Promise<ServiceResult<UserProfile>>;
-  requestPhoneUpdate(phoneE164: string): Promise<ServiceResult<{ pendingPhone: string }>>;
-  verifyPhoneUpdateOtp(phoneE164: string, otpToken: string): Promise<ServiceResult<UserProfile>>;
-  requestEmailUpdate(newEmail: string): Promise<ServiceResult<{ pendingEmail: string }>>;
+  updatePhoneNumber(phoneE164: string): Promise<ServiceResult<UserProfile>>;
   deleteAccountPermanently(payload: {
     confirmation: string;
     password?: string;
