@@ -3,6 +3,7 @@
 // Secrets required on server: SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { disablePushDevicesForDeletedUser } from '../_shared/fcm.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -202,11 +203,30 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    // 8. Mark profile deleted/archived & delete auth user
+    // 8. Mark profile deleted/archived, best-effort disable push tokens, then delete auth user
     await supabaseAdmin
       .from('profiles')
       .update({ account_status: 'deleted' })
       .eq('id', user.id);
+
+    // Do NOT assume ON DELETE CASCADE exists on public.user_push_devices; disable
+    // all enabled tokens server-side while keeping account deletion resilient.
+    await disablePushDevicesForDeletedUser(
+      {
+        async disableAllEnabledForUser(targetUserId: string, nowIso: string) {
+          const { error } = await supabaseAdmin
+            .from('user_push_devices')
+            .update({
+              is_enabled: false,
+              updated_at: nowIso,
+            })
+            .eq('owner_user_id', targetUserId)
+            .eq('is_enabled', true);
+          return { ok: !error };
+        },
+      },
+      user.id
+    );
 
     const { error: deleteUserErr } = await supabaseAdmin.auth.admin.deleteUser(user.id);
     if (deleteUserErr) {

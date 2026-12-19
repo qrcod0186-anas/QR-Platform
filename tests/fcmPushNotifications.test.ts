@@ -4,18 +4,25 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import {
+  buildSafeFcmMessagePayload,
+  classifyFcmSendError,
   clearFcmAccessTokenCacheForTests,
   constantTimeEqual,
+  disablePushDevicesForDeletedUser,
   dispatchFcmForOwnerNotification,
+  getFcmDispatchHttpStatus,
   isInvalidFcmTokenError,
+  type FcmDeliveryTracker,
   type PushDevicesAdminStore,
 } from '../supabase/functions/_shared/fcm';
+import { performSignOutWithPushDisable } from '../src/hooks/useAuth';
 import { resolveAuthorizedPushNavigation } from '../src/hooks/usePushNotifications';
 import {
   createPushNotificationManager,
   executeDisablePushDeviceToken,
   executeRegisterPushDeviceToken,
   parsePushNotificationTarget,
+  PUSH_DISABLE_TIMEOUT_MS,
   QREZA_PUSH_CHANNEL_ID,
   type PushDevicesClientLike,
   type PushNotificationsPluginLike,
@@ -622,7 +629,38 @@ test('FCM static checks: Android config, no fake google-services.json, no client
   assert.equal(senderFn.includes('constantTimeEqual'), true);
   assert.equal(senderFn.includes('x-qreza-webhook-secret'), true);
   assert.equal(senderFn.includes('FCM_INTERNAL_WEBHOOK_SECRET'), true);
+  assert.equal(senderFn.includes('getFcmDispatchHttpStatus'), true);
   assert.equal(senderFn.includes('Access-Control-Allow-Origin'), false);
+  // Least privilege: SUPABASE_SERVICE_ROLE_KEY must NOT be accepted as a Bearer fallback
+  assert.equal(
+    senderFn.includes("authHeader.startsWith('Bearer ')"),
+    false,
+    'send-fcm-notification must not accept SUPABASE_SERVICE_ROLE_KEY as Bearer fallback'
+  );
+  assert.equal(
+    senderFn.includes('constantTimeEqual(bearerToken, serviceRoleKey)'),
+    false
+  );
+
+  // Logout timeout unification check between useAuth.ts and pushNotificationsService.ts
+  const useAuthSrc = readFileSync(path.join(root, 'src/hooks/useAuth.ts'), 'utf8');
+  assert.equal(useAuthSrc.includes('PUSH_DISABLE_TIMEOUT_MS'), true);
+  assert.equal(useAuthSrc.includes('performSignOutWithPushDisable'), true);
+  assert.equal(
+    useAuthSrc.includes('window.setTimeout(resolve, 2500)'),
+    false,
+    'useAuth.ts must not duplicate a hardcoded 2500ms timeout'
+  );
+
+  // Account deletion must explicitly disable push devices before auth.admin.deleteUser
+  const deleteAccountSrc = readFileSync(
+    path.join(root, 'supabase/functions/delete-account/index.ts'),
+    'utf8'
+  );
+  const disableCallIdx = deleteAccountSrc.indexOf('disablePushDevicesForDeletedUser(');
+  const deleteUserCallIdx = deleteAccountSrc.indexOf('supabaseAdmin.auth.admin.deleteUser(');
+  assert.equal(disableCallIdx > -1, true);
+  assert.equal(deleteUserCallIdx > disableCallIdx, true);
 });
 
 test('FCM error classification: does NOT disable tokens on bare 404, generic NOT_FOUND, SENDER_ID_MISMATCH, auth/config, or transient errors', async () => {
@@ -1070,3 +1108,388 @@ test('FCM concurrency: rapid sign-out during in-flight insert, post-timeout comp
     assert.equal(manager.getActiveToken(), null);
   }
 });
+
+test('FCM retry & classification: partial success returns 503, retries skip already-succeeded devices, and permanent/config errors are distinct', async () => {
+  clearFcmAccessTokenCacheForTests();
+  const { json: serviceAccountJson } = createFakeTestServiceAccountJson();
+  const ownerId = '11111111-1111-4111-8111-111111111111';
+  const notificationId = '44444444-4444-4444-8444-444444444444';
+
+  // Error classifier unit checks
+  assert.equal(
+    classifyFcmSendError(503, { error: { status: 'UNAVAILABLE' } }),
+    'retryable'
+  );
+  assert.equal(
+    classifyFcmSendError(429, {
+      error: { status: 'RESOURCE_EXHAUSTED', details: [{ errorCode: 'QUOTA_EXCEEDED' }] },
+    }),
+    'retryable'
+  );
+  assert.equal(
+    classifyFcmSendError(403, {
+      error: { status: 'PERMISSION_DENIED', details: [{ errorCode: 'SENDER_ID_MISMATCH' }] },
+    }),
+    'config_error'
+  );
+  assert.equal(
+    classifyFcmSendError(404, {
+      error: {
+        status: 'NOT_FOUND',
+        details: [{ errorCode: 'UNREGISTERED' }],
+      },
+    }),
+    'permanent_token_invalid'
+  );
+
+  // Android payload tag / collapse_key defense-in-depth
+  const payload = buildSafeFcmMessagePayload('tok-a', {
+    ownerUserId: ownerId,
+    notificationId,
+    title: 'تحديث',
+    body: 'محتوى',
+  }) as {
+    message: {
+      android: { collapse_key?: string; notification: { tag?: string } };
+    };
+  };
+  assert.equal(payload.message.android.collapse_key, notificationId);
+  assert.equal(payload.message.android.notification.tag, notificationId);
+
+  const succeededKeys = new Set<string>();
+  const tracker: FcmDeliveryTracker = {
+    async hasSucceeded(nId, token) {
+      return succeededKeys.has(`${nId}:${token}`);
+    },
+    async markSucceeded(nId, token) {
+      succeededKeys.add(`${nId}:${token}`);
+    },
+  };
+
+  const disabledTokens: string[] = [];
+  const store: PushDevicesAdminStore = {
+    async listEnabledAndroidTokens() {
+      return { ok: true, tokens: ['tok-a', 'tok-b'] };
+    },
+    async disableToken(_uid, token) {
+      disabledTokens.push(token);
+      return true;
+    },
+  };
+
+  let attempt = 0;
+  const sendsPerToken: Record<string, number> = { 'tok-a': 0, 'tok-b': 0 };
+  const fakeFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url === 'https://oauth2.googleapis.com/token') {
+      return new Response(
+        JSON.stringify({ access_token: 'fake-access', expires_in: 3600 }),
+        { status: 200 }
+      );
+    }
+    const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+      message: { token: string };
+    };
+    sendsPerToken[parsed.message.token] = (sendsPerToken[parsed.message.token] ?? 0) + 1;
+
+    if (parsed.message.token === 'tok-a') {
+      return new Response(JSON.stringify({ name: 'msg-a' }), { status: 200 });
+    }
+    if (attempt === 1) {
+      return new Response(JSON.stringify({ error: { status: 'UNAVAILABLE' } }), {
+        status: 503,
+      });
+    }
+    return new Response(JSON.stringify({ name: 'msg-b' }), { status: 200 });
+  };
+
+  try {
+    // Attempt 1: tok-a succeeds, tok-b fails transiently -> MUST NOT return HTTP 200
+    attempt = 1;
+    const first = await dispatchFcmForOwnerNotification(
+      {
+        store,
+        getServiceAccountJson: () => serviceAccountJson,
+        deliveryTracker: tracker,
+        fetchImpl: fakeFetch,
+      },
+      { ownerUserId: ownerId, notificationId }
+    );
+
+    assert.equal(first.outcome, 'partial_retryable');
+    assert.equal(getFcmDispatchHttpStatus(first), 503);
+    assert.equal(first.sent, 1);
+    assert.equal(first.retryableFailed, 1);
+    assert.equal(first.permanentFailed, 0);
+    assert.deepEqual(disabledTokens, []);
+
+    // Attempt 2 (retry): tok-a MUST be skipped, only tok-b is sent
+    attempt = 2;
+    const second = await dispatchFcmForOwnerNotification(
+      {
+        store,
+        getServiceAccountJson: () => serviceAccountJson,
+        deliveryTracker: tracker,
+        fetchImpl: fakeFetch,
+      },
+      { ownerUserId: ownerId, notificationId }
+    );
+
+    assert.equal(second.outcome, 'sent');
+    assert.equal(getFcmDispatchHttpStatus(second), 200);
+    assert.equal(second.skippedAlreadySent, 1);
+    assert.equal(second.attempted, 1);
+    assert.equal(second.sent, 1);
+    assert.equal(sendsPerToken['tok-a'], 1, 'already-succeeded device must never get duplicate send');
+    assert.equal(sendsPerToken['tok-b'], 2, 'failed device should be retried once');
+
+    // Permanent-only failure -> HTTP 200 (no retry storm)
+    const permOnlyStore: PushDevicesAdminStore = {
+      async listEnabledAndroidTokens() {
+        return { ok: true, tokens: ['tok-gone'] };
+      },
+      async disableToken() {
+        return true;
+      },
+    };
+    const permSummary = await dispatchFcmForOwnerNotification(
+      {
+        store: permOnlyStore,
+        getServiceAccountJson: () => serviceAccountJson,
+        fetchImpl: async (input) => {
+          if (String(input) === 'https://oauth2.googleapis.com/token') {
+            return new Response(
+              JSON.stringify({ access_token: 'fake-access', expires_in: 3600 }),
+              { status: 200 }
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: 404,
+                status: 'NOT_FOUND',
+                details: [{ errorCode: 'UNREGISTERED' }],
+              },
+            }),
+            { status: 404 }
+          );
+        },
+      },
+      { ownerUserId: ownerId }
+    );
+    assert.equal(permSummary.outcome, 'permanent_failure');
+    assert.equal(getFcmDispatchHttpStatus(permSummary), 200);
+    assert.equal(permSummary.disabledCount, 1);
+
+    // Config-only failure (SENDER_ID_MISMATCH) -> HTTP 500, NOT 200, NOT disabled
+    const cfgSummary = await dispatchFcmForOwnerNotification(
+      {
+        store: permOnlyStore,
+        getServiceAccountJson: () => serviceAccountJson,
+        fetchImpl: async (input) => {
+          if (String(input) === 'https://oauth2.googleapis.com/token') {
+            return new Response(
+              JSON.stringify({ access_token: 'fake-access', expires_in: 3600 }),
+              { status: 200 }
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: 403,
+                status: 'PERMISSION_DENIED',
+                details: [{ errorCode: 'SENDER_ID_MISMATCH' }],
+              },
+            }),
+            { status: 403 }
+          );
+        },
+      },
+      { ownerUserId: ownerId }
+    );
+    assert.equal(cfgSummary.outcome, 'config_error');
+    assert.equal(getFcmDispatchHttpStatus(cfgSummary), 500);
+    assert.equal(cfgSummary.disabledCount, 0);
+
+    // OAuth / device lookup failures -> retryable HTTP 503
+    const lookupFailSummary = await dispatchFcmForOwnerNotification(
+      {
+        store: {
+          async listEnabledAndroidTokens() {
+            return { ok: false };
+          },
+          async disableToken() {
+            return false;
+          },
+        },
+        getServiceAccountJson: () => serviceAccountJson,
+      },
+      { ownerUserId: ownerId }
+    );
+    assert.equal(lookupFailSummary.outcome, 'retryable_failure');
+    assert.equal(getFcmDispatchHttpStatus(lookupFailSummary), 503);
+  } finally {
+    clearFcmAccessTokenCacheForTests();
+  }
+});
+
+test('FCM logout coordination: single shared deadline, sign-out order, error resilience, and session-guarded delayed compensation', async () => {
+  // 1. performSignOutWithPushDisable finishes disable BEFORE auth signOut
+  const events: string[] = [];
+  await performSignOutWithPushDisable(
+    async () => {
+      events.push('disable:start');
+      await new Promise((r) => setTimeout(r, 20));
+      events.push('disable:end');
+    },
+    async () => {
+      events.push('signOut');
+    },
+    PUSH_DISABLE_TIMEOUT_MS
+  );
+  assert.deepEqual(events, ['disable:start', 'disable:end', 'signOut']);
+
+  // 2. If disable throws, signOut STILL completes normally
+  let signedOutAfterError = false;
+  await performSignOutWithPushDisable(
+    async () => {
+      throw new Error('offline');
+    },
+    async () => {
+      signedOutAfterError = true;
+    },
+    100
+  );
+  assert.equal(signedOutAfterError, true);
+
+  // 3. Single shared deadline inside manager: hung pending + disable does NOT double timeout
+  const { client: baseClient } = createInMemoryPushClient();
+  let releaseInsert!: () => void;
+  const insertGate = new Promise<void>((resolve) => {
+    releaseInsert = resolve;
+  });
+  let insertStarted!: () => void;
+  const insertStartedPromise = new Promise<void>((resolve) => {
+    insertStarted = resolve;
+  });
+  let updateCallsAfterSignOut = 0;
+  let sessionStillActive = true;
+
+  const client: PushDevicesClientLike = {
+    from(table) {
+      const api = baseClient.from(table);
+      return {
+        ...api,
+        async insert(values) {
+          insertStarted();
+          await insertGate;
+          return api.insert(values);
+        },
+        update(values) {
+          if (!sessionStillActive) {
+            updateCallsAfterSignOut += 1;
+          }
+          return api.update(values);
+        },
+      };
+    },
+  };
+
+  const listeners = new Map<string, (payload: unknown) => void>();
+  const plugin: PushNotificationsPluginLike = {
+    async checkPermissions() {
+      return { receive: 'granted' };
+    },
+    async requestPermissions() {
+      return { receive: 'granted' };
+    },
+    async createChannel() {},
+    async register() {},
+    addListener: ((eventName: string, fn: (payload: unknown) => void) => {
+      listeners.set(eventName, fn);
+      return Promise.resolve({
+        remove() {
+          listeners.delete(eventName);
+        },
+      });
+    }) as PushNotificationsPluginLike['addListener'],
+    async removeAllListeners() {
+      listeners.clear();
+    },
+  };
+
+  const manager = createPushNotificationManager({
+    getRuntime: () => 'capacitor_android',
+    getClient: () => client,
+    getPlugin: () => plugin,
+    disableTimeoutMs: 60,
+    canDisableToken: () => sessionStillActive,
+  });
+
+  await manager.start('user-deadline');
+  listeners.get('registration')?.({ value: 'tok-deadline' });
+  await insertStartedPromise;
+
+  const startedAt = Date.now();
+  await manager.disableCurrentDevice('user-deadline');
+  const elapsedMs = Date.now() - startedAt;
+  assert.equal(
+    elapsedMs < 110,
+    true,
+    `expected single shared ~60ms deadline, got ${elapsedMs}ms`
+  );
+
+  // Now simulate Supabase session already signed out BEFORE late insert finishes:
+  // delayed compensation must NOT blindly issue an unauthenticated RLS UPDATE.
+  sessionStillActive = false;
+  releaseInsert();
+  await manager.waitForPendingRegistrations();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(
+    updateCallsAfterSignOut,
+    0,
+    'delayed compensation must not blindly update DB after session has ended'
+  );
+});
+
+test('Account deletion: disables all enabled user_push_devices tokens without assuming CASCADE and never blocks deletion on failure', async () => {
+  const rows = [
+    { owner_user_id: 'user-del', device_token: 'tok-1', is_enabled: true, updated_at: '' },
+    { owner_user_id: 'user-del', device_token: 'tok-2', is_enabled: true, updated_at: '' },
+    { owner_user_id: 'user-keep', device_token: 'tok-3', is_enabled: true, updated_at: '' },
+  ];
+
+  const res = await disablePushDevicesForDeletedUser(
+    {
+      async disableAllEnabledForUser(uid, nowIso) {
+        for (const r of rows) {
+          if (r.owner_user_id === uid && r.is_enabled) {
+            r.is_enabled = false;
+            r.updated_at = nowIso;
+          }
+        }
+        return { ok: true };
+      },
+    },
+    'user-del',
+    '2026-12-19T15:00:00.000Z'
+  );
+
+  assert.deepEqual(res, { attempted: true, disabled: true });
+  assert.equal(rows[0].is_enabled, false);
+  assert.equal(rows[0].updated_at, '2026-12-19T15:00:00.000Z');
+  assert.equal(rows[1].is_enabled, false);
+  assert.equal(rows[2].is_enabled, true, 'must never affect other users');
+
+  // If DB update throws (e.g., missing service_role grant), deletion continues cleanly
+  const failedRes = await disablePushDevicesForDeletedUser(
+    {
+      async disableAllEnabledForUser() {
+        throw new Error('permission denied for table user_push_devices');
+      },
+    },
+    'user-del'
+  );
+  assert.deepEqual(failedRes, { attempted: true, disabled: false });
+});
+

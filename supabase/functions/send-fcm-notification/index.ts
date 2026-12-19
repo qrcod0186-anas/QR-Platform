@@ -7,11 +7,11 @@
 //   - Why: Supabase Database Webhooks do NOT attach a Supabase JWT by default;
 //     leaving `verify_jwt = true` causes the gateway to reject webhook calls
 //     with HTTP 401 before `x-qreza-webhook-secret` is ever inspected.
-//   - Protection: Fail-closed internal auth inside this handler requires EITHER:
-//       1. `x-qreza-webhook-secret` matching `FCM_INTERNAL_WEBHOOK_SECRET`
-//          (minimum 16 chars, constant-time comparison), OR
-//       2. `Authorization: Bearer <SUPABASE_SERVICE_ROLE_KEY>`
-//          (constant-time comparison).
+//   - Protection: Fail-closed internal auth inside this handler strictly requires:
+//       `x-qreza-webhook-secret` matching `FCM_INTERNAL_WEBHOOK_SECRET`
+//       (minimum 16 chars, constant-time comparison).
+//     `SUPABASE_SERVICE_ROLE_KEY` is intentionally NOT accepted as a Bearer fallback
+//     to uphold least privilege (single-purpose, independently rotatable secret).
 //     All anon/user/unauthenticated requests are rejected with HTTP 401.
 //     This endpoint is NEVER open for public sending.
 //
@@ -25,6 +25,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import {
   constantTimeEqual,
   dispatchFcmForOwnerNotification,
+  getFcmDispatchHttpStatus,
   type PushDevicesAdminStore,
 } from '../_shared/fcm.ts';
 
@@ -42,28 +43,20 @@ function jsonResponse(body: Record<string, unknown>, status = 200) {
 
 function isAuthorizedInternalRequest(
   req: Request,
-  serviceRoleKey: string,
   webhookSecret: string | undefined
 ): boolean {
+  const expectedSecret = webhookSecret?.trim() ?? '';
+  if (expectedSecret.length < 16) {
+    // Fail closed when dedicated internal secret is missing or too weak
+    return false;
+  }
+
   const providedWebhookSecret = req.headers.get('x-qreza-webhook-secret')?.trim() ?? '';
-  if (
-    webhookSecret &&
-    webhookSecret.trim().length >= 16 &&
-    providedWebhookSecret.length > 0 &&
-    constantTimeEqual(providedWebhookSecret, webhookSecret.trim())
-  ) {
-    return true;
+  if (providedWebhookSecret.length === 0) {
+    return false;
   }
 
-  const authHeader = req.headers.get('Authorization')?.trim() ?? '';
-  if (authHeader.startsWith('Bearer ')) {
-    const bearerToken = authHeader.slice('Bearer '.length).trim();
-    if (bearerToken.length > 0 && constantTimeEqual(bearerToken, serviceRoleKey)) {
-      return true;
-    }
-  }
-
-  return false;
+  return constantTimeEqual(providedWebhookSecret, expectedSecret);
 }
 
 Deno.serve(async (req: Request) => {
@@ -79,7 +72,7 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ ok: false, error: 'server_env_missing' }, 500);
   }
 
-  if (!isAuthorizedInternalRequest(req, serviceRoleKey, webhookSecret)) {
+  if (!isAuthorizedInternalRequest(req, webhookSecret)) {
     return jsonResponse({ ok: false, error: 'unauthorized' }, 401);
   }
 
@@ -184,12 +177,31 @@ Deno.serve(async (req: Request) => {
     }
   );
 
-  return jsonResponse({
-    ok: true,
-    attempted: summary.attempted,
-    sent: summary.sent,
-    failed: summary.failed,
-    disabled_count: summary.disabledCount,
-    ...(summary.skippedReason ? { skipped_reason: summary.skippedReason } : {}),
-  });
+  // NOTE on persistent deduplication:
+  // No `deliveryTracker` table/migration is created yet (awaiting design approval).
+  // Returning HTTP 503 on retryable errors accurately signals callers NOT to treat
+  // transient failures as success; enabling automatic webhook retries should happen
+  // only after approving the persistent deduplication table proposal.
+  const httpStatus = getFcmDispatchHttpStatus(summary);
+  const retryable =
+    summary.outcome === 'partial_retryable' ||
+    summary.outcome === 'retryable_failure';
+
+  return jsonResponse(
+    {
+      ok: httpStatus === 200,
+      outcome: summary.outcome,
+      retryable,
+      attempted: summary.attempted,
+      sent: summary.sent,
+      skipped_already_sent: summary.skippedAlreadySent,
+      failed: summary.failed,
+      retryable_failed: summary.retryableFailed,
+      permanent_failed: summary.permanentFailed,
+      config_failed: summary.configFailed,
+      disabled_count: summary.disabledCount,
+      ...(summary.skippedReason ? { skipped_reason: summary.skippedReason } : {}),
+    },
+    httpStatus
+  );
 });

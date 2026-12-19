@@ -2,7 +2,10 @@ import { App } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
 import { useCallback, useEffect, useState } from 'react';
 import { authService } from '../services/auth/authService';
-import { pushNotificationsService } from '../services/notifications/pushNotificationsService';
+import {
+  PUSH_DISABLE_TIMEOUT_MS,
+  pushNotificationsService,
+} from '../services/notifications/pushNotificationsService';
 import { deviceService } from '../services/platform/deviceService';
 import type {
   AuthMode,
@@ -15,6 +18,34 @@ import type {
 export interface AuthFeedback {
   type: 'info' | 'success' | 'warning' | 'error';
   message: string;
+}
+
+/**
+ * Coordinates sign-out so push device deactivation runs BEFORE the Supabase
+ * session is ended, bounded by the single shared PUSH_DISABLE_TIMEOUT_MS deadline.
+ * Failures or timeouts never block sign-out.
+ */
+export async function performSignOutWithPushDisable(
+  disableDevice: () => Promise<void>,
+  performAuthSignOut: () => Promise<unknown>,
+  timeoutMs = PUSH_DISABLE_TIMEOUT_MS
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      disableDevice(),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+      }),
+    ]);
+  } catch {
+    // Sign-out must never fail because of push token deactivation
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+  await performAuthSignOut();
 }
 
 export function useAuth() {
@@ -267,17 +298,11 @@ export function useAuth() {
   }, [applySessionSnapshot]);
 
   const signOut = useCallback(async () => {
-    try {
-      await Promise.race([
-        pushNotificationsService.disableCurrentDevice(user?.id),
-        new Promise<void>((resolve) => {
-          window.setTimeout(resolve, 2500);
-        }),
-      ]);
-    } catch {
-      // Sign-out must never fail because of push token deactivation
-    }
-    await authService.signOut();
+    await performSignOutWithPushDisable(
+      () => pushNotificationsService.disableCurrentDevice(user?.id),
+      () => authService.signOut(),
+      PUSH_DISABLE_TIMEOUT_MS
+    );
     setAuthMode('unauthenticated');
     setUser(null);
     setSessionErrorMessage(null);

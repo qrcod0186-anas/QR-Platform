@@ -6,6 +6,7 @@ import { supabase, supabaseConfigStatus } from '../supabase/supabaseClient';
 export const QREZA_PUSH_CHANNEL_ID = 'qreza_alerts';
 export const QREZA_PUSH_PLATFORM = 'android';
 export const MAX_PUSH_TOKEN_LENGTH = 4096;
+export const PUSH_DISABLE_TIMEOUT_MS = 2500;
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -293,6 +294,7 @@ export async function executeRegisterPushDeviceToken(
     previousToken?: string | null;
     nowIso?: string;
     shouldAbort?: () => boolean;
+    canCompensate?: () => Promise<boolean> | boolean;
   }
 ): Promise<ServiceResult<PushDeviceRegistrationResult>> {
   if (!client) {
@@ -328,6 +330,17 @@ export async function executeRegisterPushDeviceToken(
 
   const compensateIfAborted = async (): Promise<boolean> => {
     if (!shouldAbort()) return false;
+    // Do NOT attempt a client-side RLS UPDATE blindly once the Supabase session has ended.
+    if (options?.canCompensate) {
+      try {
+        const sessionActive = await options.canCompensate();
+        if (!sessionActive) {
+          return true;
+        }
+      } catch {
+        return true;
+      }
+    }
     try {
       await executeDisablePushDeviceToken(client, cleanUserId, cleanToken, {
         nowIso: new Date().toISOString(),
@@ -539,15 +552,13 @@ export interface PushManagerDeps {
   getRuntime: () => 'web' | 'capacitor_android';
   getClient: () => PushDevicesClientLike | null;
   getPlugin: () => PushNotificationsPluginLike;
+  canDisableToken?: (ownerUserId: string) => Promise<boolean> | boolean;
   disableTimeoutMs?: number;
 }
 
 function waitWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<void> {
   if (timeoutMs <= 0) {
-    return promise.then(
-      () => undefined,
-      () => undefined
-    );
+    return Promise.resolve();
   }
   return new Promise<void>((resolve) => {
     let settled = false;
@@ -578,7 +589,7 @@ function waitWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<voi
 }
 
 export function createPushNotificationManager(deps: PushManagerDeps) {
-  const disableTimeoutMs = deps.disableTimeoutMs ?? 2000;
+  const disableTimeoutMs = deps.disableTimeoutMs ?? PUSH_DISABLE_TIMEOUT_MS;
   let activeUserId: string | null = null;
   let activeToken: string | null = null;
   let lastAttemptedUserId: string | null = null;
@@ -617,11 +628,14 @@ export function createPushNotificationManager(deps: PushManagerDeps) {
     tokens: string[],
     pending: Array<Promise<void>>
   ): Promise<void> => {
-    if (pending.length > 0) {
-      await waitWithTimeout(Promise.allSettled(pending), disableTimeoutMs);
+    const deadlineMs = Date.now() + disableTimeoutMs;
+    const remainingMs = () => Math.max(0, deadlineMs - Date.now());
+
+    if (pending.length > 0 && remainingMs() > 0) {
+      await waitWithTimeout(Promise.allSettled(pending), remainingMs());
     }
 
-    if (!targetUserId || tokens.length === 0) {
+    if (!targetUserId || tokens.length === 0 || remainingMs() <= 0) {
       return;
     }
 
@@ -633,7 +647,7 @@ export function createPushNotificationManager(deps: PushManagerDeps) {
       }))
     );
 
-    await waitWithTimeout(Promise.allSettled(disableJobs), disableTimeoutMs);
+    await waitWithTimeout(Promise.allSettled(disableJobs), remainingMs());
   };
 
   const attachListeners = async (generation: number) => {
@@ -664,6 +678,10 @@ export function createPushNotificationManager(deps: PushManagerDeps) {
           const previousToken =
             activeUserId === boundUserId ? activeToken : null;
 
+          const canCompensate = deps.canDisableToken
+            ? () => deps.canDisableToken!(boundUserId)
+            : undefined;
+
           const res = await executeRegisterPushDeviceToken(
             deps.getClient(),
             boundUserId,
@@ -671,18 +689,29 @@ export function createPushNotificationManager(deps: PushManagerDeps) {
             {
               previousToken,
               shouldAbort: isStale,
+              canCompensate,
             }
           );
 
           if (isStale()) {
             // Defensive safeguard: if registration succeeded right as session changed,
-            // make sure the stale token cannot stay enabled for the previous user.
+            // disable only when an active auth session for boundUserId still exists.
             if (res.ok) {
-              await executeDisablePushDeviceToken(
-                deps.getClient(),
-                boundUserId,
-                nextToken
-              ).catch(() => undefined);
+              let allowed = true;
+              if (canCompensate) {
+                try {
+                  allowed = await canCompensate();
+                } catch {
+                  allowed = false;
+                }
+              }
+              if (allowed) {
+                await executeDisablePushDeviceToken(
+                  deps.getClient(),
+                  boundUserId,
+                  nextToken
+                ).catch(() => undefined);
+              }
             }
             return;
           }
@@ -880,4 +909,17 @@ export const pushNotificationsService = createPushNotificationManager({
   getRuntime: () => deviceService.runtime,
   getClient: () => supabase as unknown as PushDevicesClientLike | null,
   getPlugin: () => PushNotifications as unknown as PushNotificationsPluginLike,
+  disableTimeoutMs: PUSH_DISABLE_TIMEOUT_MS,
+  canDisableToken: async (ownerUserId: string) => {
+    if (!supabase) return false;
+    try {
+      const { data, error } = await supabase.auth.getSession();
+      if (error || !data.session?.user?.id) {
+        return false;
+      }
+      return data.session.user.id === ownerUserId;
+    } catch {
+      return false;
+    }
+  },
 });
