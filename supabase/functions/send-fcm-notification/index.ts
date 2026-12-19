@@ -25,10 +25,15 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import {
   constantTimeEqual,
   DEFAULT_FCM_LEASE_SECONDS,
+  DEFAULT_FCM_RETRY_BATCH_LIMIT,
+  DEFAULT_FCM_RETRY_MAX_ATTEMPTS,
+  DEFAULT_FCM_SEND_TIMEOUT_MS,
   dispatchFcmForOwnerNotification,
+  dispatchPendingFcmRetries,
   getFcmDispatchHttpStatus,
   type FcmDeliveryAttemptStatus,
   type FcmDeliveryAttemptStore,
+  type FcmPendingRetryStore,
   type PushDevicesAdminStore,
 } from '../_shared/fcm.ts';
 
@@ -62,85 +67,7 @@ function isAuthorizedInternalRequest(
   return constantTimeEqual(providedWebhookSecret, expectedSecret);
 }
 
-Deno.serve(async (req: Request) => {
-  if (req.method !== 'POST') {
-    return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405);
-  }
-
-  const supabaseUrl = Deno.env.get('SUPABASE_URL');
-  const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
-  const webhookSecret = Deno.env.get('FCM_INTERNAL_WEBHOOK_SECRET');
-
-  if (!supabaseUrl || !serviceRoleKey) {
-    return jsonResponse({ ok: false, error: 'server_env_missing' }, 500);
-  }
-
-  if (!isAuthorizedInternalRequest(req, webhookSecret)) {
-    return jsonResponse({ ok: false, error: 'unauthorized' }, 401);
-  }
-
-  let body: {
-    notification_id?: unknown;
-    type?: unknown;
-    table?: unknown;
-    schema?: unknown;
-    record?: { id?: unknown } | null;
-  };
-  try {
-    body = await req.json();
-  } catch {
-    return jsonResponse({ ok: false, error: 'invalid_json' }, 400);
-  }
-
-  if (
-    typeof body.type === 'string' &&
-    body.type.trim().length > 0 &&
-    body.type.trim() !== 'INSERT'
-  ) {
-    return jsonResponse({ ok: false, error: 'unsupported_event_type' }, 400);
-  }
-
-  const rawNotificationId =
-    typeof body.notification_id === 'string'
-      ? body.notification_id.trim()
-      : body.schema === 'public' &&
-          body.table === 'owner_notifications' &&
-          body.type === 'INSERT' &&
-          typeof body.record?.id === 'string'
-        ? body.record.id.trim()
-        : '';
-
-  if (!UUID_REGEX.test(rawNotificationId)) {
-    return jsonResponse({ ok: false, error: 'invalid_notification_id' }, 400);
-  }
-
-  const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-
-  // Always load the authoritative notification row from DB instead of trusting payload text
-  const { data: notificationRow, error: notifErr } = await supabaseAdmin
-    .from('owner_notifications')
-    .select('id, owner_user_id, card_id, notification_type, title, body')
-    .eq('id', rawNotificationId)
-    .maybeSingle();
-
-  if (notifErr) {
-    return jsonResponse({ ok: false, error: 'notification_lookup_failed' }, 503);
-  }
-
-  if (!notificationRow) {
-    return jsonResponse({ ok: false, error: 'notification_not_found' }, 404);
-  }
-
-  const ownerUserId =
-    typeof notificationRow.owner_user_id === 'string'
-      ? notificationRow.owner_user_id.trim()
-      : '';
-  if (!UUID_REGEX.test(ownerUserId)) {
-    return jsonResponse({ ok: false, error: 'invalid_notification_owner' }, 422);
-  }
-
+function createAdminStores(supabaseAdmin: ReturnType<typeof createClient>) {
   const store: PushDevicesAdminStore = {
     async listEnabledAndroidTokens(targetOwnerUserId: string) {
       const { data, error } = await supabaseAdmin
@@ -177,12 +104,19 @@ Deno.serve(async (req: Request) => {
   };
 
   const attemptStore: FcmDeliveryAttemptStore = {
-    async claimAttempt({ notificationId, deviceTokenHash, leaseSeconds, nowIso }) {
+    async claimAttempt({
+      notificationId,
+      deviceTokenHash,
+      leaseSeconds,
+      nowIso,
+      allowConfigErrorRetry,
+    }) {
       const { data, error } = await supabaseAdmin.rpc('claim_fcm_delivery_attempt', {
         p_notification_id: notificationId,
         p_device_token_hash: deviceTokenHash,
         p_lease_seconds: leaseSeconds,
         p_now: nowIso,
+        p_allow_config_error_retry: Boolean(allowConfigErrorRetry),
       });
 
       if (error || typeof data !== 'object' || data === null) {
@@ -263,12 +197,246 @@ Deno.serve(async (req: Request) => {
     },
   };
 
+  const retryStore: FcmPendingRetryStore = {
+    async listPendingNotificationIds({
+      limit,
+      maxAttempts,
+      nowIso,
+      includeConfigErrors,
+    }) {
+      const perQueryLimit = Math.max(limit * 3, 20);
+
+      const retryablePromise = supabaseAdmin
+        .from('fcm_delivery_attempts')
+        .select('notification_id')
+        .eq('status', 'retryable_failed')
+        .lt('attempt_count', maxAttempts)
+        .order('updated_at', { ascending: true })
+        .limit(perQueryLimit);
+
+      const expiredLeasePromise = supabaseAdmin
+        .from('fcm_delivery_attempts')
+        .select('notification_id')
+        .eq('status', 'sending')
+        .lte('lease_expires_at', nowIso)
+        .lt('attempt_count', maxAttempts)
+        .order('lease_expires_at', { ascending: true })
+        .limit(perQueryLimit);
+
+      const configErrorPromise = includeConfigErrors
+        ? supabaseAdmin
+            .from('fcm_delivery_attempts')
+            .select('notification_id')
+            .eq('status', 'config_error')
+            .order('updated_at', { ascending: true })
+            .limit(perQueryLimit)
+        : Promise.resolve({ data: [] as Array<{ notification_id?: unknown }>, error: null });
+
+      const [retryableRes, expiredLeaseRes, configErrorRes] = await Promise.all([
+        retryablePromise,
+        expiredLeasePromise,
+        configErrorPromise,
+      ]);
+
+      if (retryableRes.error || expiredLeaseRes.error || configErrorRes.error) {
+        return { ok: false };
+      }
+
+      const ids = new Set<string>();
+      for (const row of [
+        ...(expiredLeaseRes.data ?? []),
+        ...(retryableRes.data ?? []),
+        ...(configErrorRes.data ?? []),
+      ]) {
+        if (typeof row.notification_id === 'string') {
+          const id = row.notification_id.trim();
+          if (UUID_REGEX.test(id)) {
+            ids.add(id);
+            if (ids.size >= limit) {
+              break;
+            }
+          }
+        }
+      }
+
+      return { ok: true, notificationIds: Array.from(ids) };
+    },
+
+    async getNotificationById(notificationId: string) {
+      const { data, error } = await supabaseAdmin
+        .from('owner_notifications')
+        .select('id, owner_user_id, card_id, notification_type, title, body')
+        .eq('id', notificationId)
+        .maybeSingle();
+
+      if (error) {
+        return { ok: false };
+      }
+      if (!data) {
+        return { ok: true, notification: null };
+      }
+
+      const ownerUserId =
+        typeof data.owner_user_id === 'string' ? data.owner_user_id.trim() : '';
+      if (!UUID_REGEX.test(ownerUserId)) {
+        return { ok: true, notification: null };
+      }
+
+      return {
+        ok: true,
+        notification: {
+          ownerUserId,
+          notificationId: data.id,
+          cardId: data.card_id ?? null,
+          notificationType: data.notification_type ?? 'visitor_alert',
+          title: data.title ?? null,
+          body: data.body ?? null,
+        },
+      };
+    },
+  };
+
+  return { store, attemptStore, retryStore };
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method !== 'POST') {
+    return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405);
+  }
+
+  const supabaseUrl = Deno.env.get('SUPABASE_URL');
+  const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+  const webhookSecret = Deno.env.get('FCM_INTERNAL_WEBHOOK_SECRET');
+
+  if (!supabaseUrl || !serviceRoleKey) {
+    return jsonResponse({ ok: false, error: 'server_env_missing' }, 500);
+  }
+
+  if (!isAuthorizedInternalRequest(req, webhookSecret)) {
+    return jsonResponse({ ok: false, error: 'unauthorized' }, 401);
+  }
+
+  let body: {
+    action?: unknown;
+    limit?: unknown;
+    include_config_errors?: unknown;
+    notification_id?: unknown;
+    type?: unknown;
+    table?: unknown;
+    schema?: unknown;
+    record?: { id?: unknown } | null;
+  };
+  try {
+    body = await req.json();
+  } catch {
+    return jsonResponse({ ok: false, error: 'invalid_json' }, 400);
+  }
+
+  const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const { store, attemptStore, retryStore } = createAdminStores(supabaseAdmin);
+
+  // Automatic scheduled retry mode (used by .github/workflows/fcm-retry.yml)
+  if (body.action !== undefined) {
+    if (body.action !== 'retry_pending') {
+      return jsonResponse({ ok: false, error: 'unsupported_action' }, 400);
+    }
+
+    const rawLimit =
+      typeof body.limit === 'number' && Number.isFinite(body.limit)
+        ? Math.floor(body.limit)
+        : DEFAULT_FCM_RETRY_BATCH_LIMIT;
+    const limit = Math.max(1, Math.min(rawLimit, 50));
+    const includeConfigErrors = body.include_config_errors === true;
+
+    const batch = await dispatchPendingFcmRetries(
+      {
+        store,
+        attemptStore,
+        retryStore,
+        leaseSeconds: DEFAULT_FCM_LEASE_SECONDS,
+        sendTimeoutMs: DEFAULT_FCM_SEND_TIMEOUT_MS,
+        getServiceAccountJson: () => Deno.env.get('FIREBASE_SERVICE_ACCOUNT_JSON'),
+      },
+      {
+        limit,
+        maxAttempts: DEFAULT_FCM_RETRY_MAX_ATTEMPTS,
+        includeConfigErrors,
+      }
+    );
+
+    return jsonResponse(
+      {
+        ok: batch.ok,
+        action: 'retry_pending',
+        include_config_errors: batch.includeConfigErrors,
+        scanned: batch.scanned,
+        processed: batch.processed,
+        succeeded: batch.succeeded,
+        retryable: batch.retryable,
+        config_errors: batch.configErrors,
+        permanent_only: batch.permanentOnly,
+        skipped: batch.skipped,
+        missing_notifications: batch.missingNotifications,
+        lookup_failed: batch.lookupFailed,
+      },
+      batch.httpStatus
+    );
+  }
+
+  if (
+    typeof body.type === 'string' &&
+    body.type.trim().length > 0 &&
+    body.type.trim() !== 'INSERT'
+  ) {
+    return jsonResponse({ ok: false, error: 'unsupported_event_type' }, 400);
+  }
+
+  const rawNotificationId =
+    typeof body.notification_id === 'string'
+      ? body.notification_id.trim()
+      : body.schema === 'public' &&
+          body.table === 'owner_notifications' &&
+          body.type === 'INSERT' &&
+          typeof body.record?.id === 'string'
+        ? body.record.id.trim()
+        : '';
+
+  if (!UUID_REGEX.test(rawNotificationId)) {
+    return jsonResponse({ ok: false, error: 'invalid_notification_id' }, 400);
+  }
+
+  // Always load the authoritative notification row from DB instead of trusting payload text
+  const { data: notificationRow, error: notifErr } = await supabaseAdmin
+    .from('owner_notifications')
+    .select('id, owner_user_id, card_id, notification_type, title, body')
+    .eq('id', rawNotificationId)
+    .maybeSingle();
+
+  if (notifErr) {
+    return jsonResponse({ ok: false, error: 'notification_lookup_failed' }, 503);
+  }
+
+  if (!notificationRow) {
+    return jsonResponse({ ok: false, error: 'notification_not_found' }, 404);
+  }
+
+  const ownerUserId =
+    typeof notificationRow.owner_user_id === 'string'
+      ? notificationRow.owner_user_id.trim()
+      : '';
+  if (!UUID_REGEX.test(ownerUserId)) {
+    return jsonResponse({ ok: false, error: 'invalid_notification_owner' }, 422);
+  }
+
   // Persistent atomic lease dispatch: never throws and never deletes/modifies owner_notifications
   const summary = await dispatchFcmForOwnerNotification(
     {
       store,
       attemptStore,
       leaseSeconds: DEFAULT_FCM_LEASE_SECONDS,
+      sendTimeoutMs: DEFAULT_FCM_SEND_TIMEOUT_MS,
       getServiceAccountJson: () => Deno.env.get('FIREBASE_SERVICE_ACCOUNT_JSON'),
     },
     {

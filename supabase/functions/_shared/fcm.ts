@@ -123,6 +123,7 @@ export interface FcmDeliveryAttemptStore {
     deviceTokenHash: string;
     leaseSeconds: number;
     nowIso: string;
+    allowConfigErrorRetry?: boolean;
   }): Promise<ClaimFcmAttemptResult>;
   completeAttempt(params: {
     notificationId: string;
@@ -134,6 +135,36 @@ export interface FcmDeliveryAttemptStore {
   }): Promise<CompleteFcmAttemptResult>;
 }
 
+export interface FcmPendingRetryStore {
+  listPendingNotificationIds(params: {
+    limit: number;
+    maxAttempts: number;
+    nowIso: string;
+    includeConfigErrors: boolean;
+  }): Promise<{ ok: true; notificationIds: string[] } | { ok: false }>;
+  getNotificationById(
+    notificationId: string
+  ): Promise<
+    | { ok: true; notification: FcmNotificationInput | null }
+    | { ok: false }
+  >;
+}
+
+export interface FcmRetryBatchSummary {
+  httpStatus: number;
+  ok: boolean;
+  scanned: number;
+  processed: number;
+  succeeded: number;
+  retryable: number;
+  configErrors: number;
+  permanentOnly: number;
+  skipped: number;
+  missingNotifications: number;
+  lookupFailed: boolean;
+  includeConfigErrors: boolean;
+}
+
 export interface PushDevicesDeleteCleanupStore {
   disableAllEnabledForUser(
     ownerUserId: string,
@@ -141,11 +172,17 @@ export interface PushDevicesDeleteCleanupStore {
   ): Promise<{ ok: boolean }>;
 }
 
+export const DEFAULT_FCM_SEND_TIMEOUT_MS = 10_000;
+export const DEFAULT_FCM_RETRY_MAX_ATTEMPTS = 8;
+export const DEFAULT_FCM_RETRY_BATCH_LIMIT = 20;
+
 export interface FcmDispatcherDeps {
   store: PushDevicesAdminStore;
   getServiceAccountJson: () => string | undefined;
   attemptStore?: FcmDeliveryAttemptStore;
   leaseSeconds?: number;
+  sendTimeoutMs?: number;
+  allowConfigErrorRetry?: boolean;
   fetchImpl?: typeof fetch;
   now?: () => Date;
 }
@@ -696,6 +733,8 @@ export async function dispatchFcmForOwnerNotification(
   const nowDate = deps.now ? deps.now() : new Date();
   const nowIso = nowDate.toISOString();
   const leaseSeconds = deps.leaseSeconds ?? DEFAULT_FCM_LEASE_SECONDS;
+  const sendTimeoutMs = deps.sendTimeoutMs ?? DEFAULT_FCM_SEND_TIMEOUT_MS;
+  const allowConfigErrorRetry = Boolean(deps.allowConfigErrorRetry);
   const safeNotificationId =
     typeof input.notificationId === 'string' &&
     UUID_REGEX.test(input.notificationId.trim())
@@ -758,6 +797,27 @@ export async function dispatchFcmForOwnerNotification(
     }
   };
 
+  const fetchWithTimeout = async (
+    url: string,
+    init: RequestInit
+  ): Promise<Response> => {
+    if (sendTimeoutMs <= 0 || typeof AbortController === 'undefined') {
+      return fetchImpl(url, init);
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      controller.abort();
+    }, sendTimeoutMs);
+    try {
+      return await fetchImpl(url, {
+        ...init,
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
   try {
     const accountRes = parseFirebaseServiceAccount(deps.getServiceAccountJson());
     if (!accountRes.ok) {
@@ -787,9 +847,22 @@ export async function dispatchFcmForOwnerNotification(
       return summary;
     }
 
-    // 1. Atomically claim a lease per (notification_id, sha256(device_token))
-    const claimedDevices: ClaimedDevice[] = [];
+    const endpoint = `https://fcm.googleapis.com/v1/projects/${accountRes.account.project_id}/messages:send`;
+    let accessToken: string | null = null;
+    let oauthAttempted = false;
+
+    // Claim each device JUST BEFORE sending so:
+    //   1. If a worker crashes mid-batch, later untouched devices are NOT left stuck
+    //      holding an unused 60s lease — retries pick them up immediately.
+    //   2. If OAuth fails on the first device, later devices are NOT bumped in attempt_count.
+    //   3. Concurrent workers still serialize strictly per (notification_id, sha256(token)).
     for (const deviceToken of uniqueTokens) {
+      let device: ClaimedDevice = {
+        deviceToken,
+        deviceTokenHash: null,
+        leaseToken: null,
+      };
+
       if (safeNotificationId && deps.attemptStore) {
         const deviceTokenHash = await hashDeviceTokenSha256(deviceToken);
         let claimRes: ClaimFcmAttemptResult;
@@ -799,6 +872,7 @@ export async function dispatchFcmForOwnerNotification(
             deviceTokenHash,
             leaseSeconds,
             nowIso,
+            allowConfigErrorRetry,
           });
         } catch {
           claimRes = { ok: false, errorCode: 'CLAIM_EXCEPTION' };
@@ -827,48 +901,33 @@ export async function dispatchFcmForOwnerNotification(
           continue;
         }
 
-        claimedDevices.push({
+        device = {
           deviceToken,
           deviceTokenHash,
           leaseToken: claimRes.leaseToken,
-        });
-      } else {
-        claimedDevices.push({
-          deviceToken,
-          deviceTokenHash: null,
-          leaseToken: null,
-        });
+        };
       }
-    }
 
-    if (claimedDevices.length === 0) {
-      summary.outcome = finalizeDispatchOutcome(summary);
-      return summary;
-    }
+      if (!oauthAttempted) {
+        oauthAttempted = true;
+        accessToken = await getGoogleAccessToken(
+          accountRes.account,
+          fetchImpl,
+          nowDate.getTime()
+        );
+      }
 
-    // 2. Acquire Google OAuth access token (release leases immediately on failure)
-    const accessToken = await getGoogleAccessToken(
-      accountRes.account,
-      fetchImpl,
-      nowDate.getTime()
-    );
-    if (!accessToken) {
-      for (const device of claimedDevices) {
+      if (!accessToken) {
         await recordCompletion(device, 'retryable_failed', 'OAUTH_TOKEN_FAILED');
+        summary.skippedReason = 'oauth_token_failed';
+        summary.outcome = finalizeDispatchOutcome(summary);
+        return summary;
       }
-      summary.skippedReason = 'oauth_token_failed';
-      summary.outcome = finalizeDispatchOutcome(summary);
-      return summary;
-    }
 
-    const endpoint = `https://fcm.googleapis.com/v1/projects/${accountRes.account.project_id}/messages:send`;
-
-    // 3. Dispatch independently per claimed device and record exact outcome
-    for (const device of claimedDevices) {
       summary.attempted += 1;
       try {
         const payload = buildSafeFcmMessagePayload(device.deviceToken, input);
-        const res = await fetchImpl(endpoint, {
+        const res = await fetchWithTimeout(endpoint, {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${accessToken}`,
@@ -940,6 +999,138 @@ export async function dispatchFcmForOwnerNotification(
     summary.outcome = finalizeDispatchOutcome(summary);
     return summary;
   }
+}
+
+/**
+ * Real batch retry worker for `retryable_failed`, expired `'sending'` leases,
+ * and (when explicitly requested after fixing Firebase config) `'config_error'` rows.
+ * Skips every device whose attempt row is already `'sent'` or `'permanent_failed'`.
+ */
+export async function dispatchPendingFcmRetries(
+  deps: FcmDispatcherDeps & {
+    retryStore: FcmPendingRetryStore;
+    attemptStore: FcmDeliveryAttemptStore;
+  },
+  options?: {
+    limit?: number;
+    maxAttempts?: number;
+    includeConfigErrors?: boolean;
+  }
+): Promise<FcmRetryBatchSummary> {
+  const nowDate = deps.now ? deps.now() : new Date();
+  const nowIso = nowDate.toISOString();
+  const limit = Math.max(
+    1,
+    Math.min(options?.limit ?? DEFAULT_FCM_RETRY_BATCH_LIMIT, 50)
+  );
+  const maxAttempts = Math.max(
+    1,
+    Math.min(options?.maxAttempts ?? DEFAULT_FCM_RETRY_MAX_ATTEMPTS, 20)
+  );
+  const includeConfigErrors = Boolean(options?.includeConfigErrors);
+
+  const batch: FcmRetryBatchSummary = {
+    httpStatus: 200,
+    ok: true,
+    scanned: 0,
+    processed: 0,
+    succeeded: 0,
+    retryable: 0,
+    configErrors: 0,
+    permanentOnly: 0,
+    skipped: 0,
+    missingNotifications: 0,
+    lookupFailed: false,
+    includeConfigErrors,
+  };
+
+  let pendingRes: { ok: true; notificationIds: string[] } | { ok: false };
+  try {
+    pendingRes = await deps.retryStore.listPendingNotificationIds({
+      limit,
+      maxAttempts,
+      nowIso,
+      includeConfigErrors,
+    });
+  } catch {
+    pendingRes = { ok: false };
+  }
+
+  if (!pendingRes.ok) {
+    batch.lookupFailed = true;
+    batch.ok = false;
+    batch.httpStatus = 503;
+    return batch;
+  }
+
+  const uniqueIds = Array.from(
+    new Set(
+      pendingRes.notificationIds
+        .map((id) => (typeof id === 'string' ? id.trim() : ''))
+        .filter((id) => UUID_REGEX.test(id))
+    )
+  ).slice(0, limit);
+
+  batch.scanned = uniqueIds.length;
+
+  for (const notificationId of uniqueIds) {
+    let notifRes:
+      | { ok: true; notification: FcmNotificationInput | null }
+      | { ok: false };
+    try {
+      notifRes = await deps.retryStore.getNotificationById(notificationId);
+    } catch {
+      notifRes = { ok: false };
+    }
+
+    if (!notifRes.ok) {
+      batch.retryable += 1;
+      continue;
+    }
+
+    if (!notifRes.notification) {
+      batch.missingNotifications += 1;
+      continue;
+    }
+
+    batch.processed += 1;
+    const summary = await dispatchFcmForOwnerNotification(
+      {
+        ...deps,
+        allowConfigErrorRetry: includeConfigErrors,
+      },
+      {
+        ...notifRes.notification,
+        notificationId,
+      }
+    );
+
+    const status = getFcmDispatchHttpStatus(summary);
+    if (status === 500) {
+      batch.configErrors += 1;
+    } else if (status === 503) {
+      batch.retryable += 1;
+    } else if (summary.outcome === 'permanent_failure') {
+      batch.permanentOnly += 1;
+    } else if (summary.outcome === 'skipped') {
+      batch.skipped += 1;
+    } else {
+      batch.succeeded += 1;
+    }
+  }
+
+  if (batch.retryable > 0) {
+    batch.httpStatus = 503;
+    batch.ok = false;
+  } else if (batch.configErrors > 0) {
+    batch.httpStatus = 500;
+    batch.ok = false;
+  } else {
+    batch.httpStatus = 200;
+    batch.ok = true;
+  }
+
+  return batch;
 }
 
 /**

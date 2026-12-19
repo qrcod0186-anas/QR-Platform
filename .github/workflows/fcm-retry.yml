@@ -1,0 +1,68 @@
+name: FCM Retry Worker
+
+# Automatic scheduled retry path for QREZA FCM deliveries without assuming
+# pg_cron or pgmq is enabled on Supabase DEV.
+#
+# Calls the existing `send-fcm-notification` Edge Function in `retry_pending` mode
+# using the single dedicated `FCM_INTERNAL_WEBHOOK_SECRET` header.
+#
+# Required GitHub Repository Secrets (configure manually — never commit values):
+#   - SUPABASE_URL (e.g. https://upelseojppxdafoahudi.supabase.co)
+#   - FCM_INTERNAL_WEBHOOK_SECRET (same secret configured in Supabase Edge Function Secrets)
+
+on:
+  schedule:
+    # Runs automatically every 5 minutes (GitHub Actions minimum cron cadence).
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+    inputs:
+      include_config_errors:
+        description: 'Retry config_error rows once after fixing Firebase configuration (never resends sent devices)'
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: qreza-fcm-retry-worker
+  cancel-in-progress: false
+
+jobs:
+  retry-pending-fcm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Trigger send-fcm-notification retry_pending sweep
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          FCM_INTERNAL_WEBHOOK_SECRET: ${{ secrets.FCM_INTERNAL_WEBHOOK_SECRET }}
+          INCLUDE_CONFIG_ERRORS: ${{ github.event_name == 'workflow_dispatch' && inputs.include_config_errors && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${SUPABASE_URL}" ] || [ -z "${FCM_INTERNAL_WEBHOOK_SECRET}" ]; then
+            echo "Missing required secrets (SUPABASE_URL or FCM_INTERNAL_WEBHOOK_SECRET)."
+            exit 1
+          fi
+
+          BASE_URL="${SUPABASE_URL%/}"
+          if [ "${INCLUDE_CONFIG_ERRORS}" = "true" ]; then
+            PAYLOAD='{"action":"retry_pending","limit":20,"include_config_errors":true}'
+          else
+            PAYLOAD='{"action":"retry_pending","limit":20,"include_config_errors":false}'
+          fi
+
+          HTTP_STATUS="$(curl --silent --show-error \
+            --output /dev/null \
+            --write-out '%{http_code}' \
+            --max-time 50 \
+            -X POST "${BASE_URL}/functions/v1/send-fcm-notification" \
+            -H 'Content-Type: application/json' \
+            -H "x-qreza-webhook-secret: ${FCM_INTERNAL_WEBHOOK_SECRET}" \
+            -d "${PAYLOAD}")"
+
+          echo "FCM retry sweep finished with HTTP status: ${HTTP_STATUS}"
+          if [ "${HTTP_STATUS}" -ne 200 ]; then
+            exit 1
+          fi

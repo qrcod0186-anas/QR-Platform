@@ -111,11 +111,48 @@
 
 ---
 
-## 4. ملاحظة مهمة حول إعادة المحاولة وحدود منع التكرار
+## 4. المسار الفعلي لإعادة المحاولة التلقائية (`fcm-retry.yml`)
 
-- **هل يُعيد Supabase `pg_net` المحاولة تلقائيًا عند HTTP `503`؟**
-  - يُرجى الانتباه إلى أن `pg_net` (المستخدم خلف Supabase Database Webhooks) ينفّذ طلبًا غير متزامن `fire-and-forget` ولا يوفّر دائمًا سياسة إعادة محاولة متقدمة (exponential backoff) من تلقاء نفسه.
-  - لذلك يمكن مراقبة الصفوف ذات الحالة `retryable_failed` أو `sending` منتهية الـ `lease_expires_at`، وإعادة استدعاء الدالة لنفس `notification_id` بأمان بفضل `fcm_delivery_attempts` — حيث تُتخطى الأجهزة ذات الحالة `sent` ولن يُعاد إرسالها.
-- **حدود exactly-once (بشفافية):**
-  - لا يدّعي النظام ضمان `exactly-once` بنسبة 100%؛ ففي الحالة النادرة التي يقبل فيها FCM الرسالة ثم يتوقف الخادم قبل تنفيذ `complete_fcm_delivery_attempt` في قاعدة البيانات، قد تُستعاد المحاولة بعد انتهاء مهلة `lease_expires_at` (60 ثانية) ويُعاد إرسال الإشعار لذلك الجهاز.
-  - تم إضافة `android.notification.tag` و`android.collapse_key` بقيمة `notification_id` لتقليل التكرار المرئي على هاتف Android كطبقة دفاع إضافية.
+- **لماذا لا نفترض وجود `pg_cron` أو `pgmq`؟**
+  - لم يتم التحقق حيًّا من الامتدادات المفعّلة داخل قاعدة DEV (`upelseojppxdafoahudi`) من داخل بيئة العمل الحالية، لذلك لا يفترض التنفيذ وجود `pg_cron` أو `pgmq`، ولا يُنشئ أي Trigger مكرر على `public.owner_notifications` ولا أي جدول إضافي.
+- **كيف تعمل إعادة المحاولة الفعلية؟**
+  1. ملف GitHub Actions المجدول: `.github/workflows/fcm-retry.yml` (يعمل كل 5 دقائق `*/5 * * * *` + تشغيل يدوي عبر `workflow_dispatch`).
+  2. يستدعي نفس الدالة `send-fcm-notification` باستخدام السر الموحّد `x-qreza-webhook-secret` مع الجسم:
+     ```json
+     {"action":"retry_pending","limit":20,"include_config_errors":false}
+     ```
+  3. تعالج الدالة تلقائيًا:
+     - الصفوف ذات الحالة `retryable_failed` التي لم تصل إلى الحد الأقصى (`8` محاولات).
+     - الصفوف العالقة بحالة `sending` بعد انتهاء مهلة الحجز `lease_expires_at <= now()` مع تدوير `lease_token`.
+  4. تُتخطى دائمًا كل الأجهزة المسجّلة بحالة `sent` أو `permanent_failed` فلا يُعاد إرسالها أبدًا.
+- **أسرار GitHub Actions المطلوبة (تُضبط يدويًا في Settings → Secrets and variables → Actions):**
+  - `SUPABASE_URL` (مثال: `https://upelseojppxdafoahudi.supabase.co`)
+  - `FCM_INTERNAL_WEBHOOK_SECRET` (نفس القيمة المضبوطة في أسرار Supabase Edge Function)
+  - *ملاحظة: لا يعمل المسار التلقائي فعليًا إلا بعد نشر `send-fcm-notification`، تطبيق الـ Migrations، وضبط أسرار Supabase وGitHub.*
+- **التحقق القرائي الاختياري من الامتدادات في DEV لاحقًا (في حال الرغبة بالانتقال إلى `pg_cron` مستقبلًا):**
+  ```sql
+  SELECT extname, extversion
+  FROM pg_extension
+  WHERE extname IN ('pg_cron', 'pg_net', 'pgmq');
+  ```
+
+### استعادة `config_error` بعد إصلاح إعدادات Firebase
+
+- في الوضع التلقائي (`include_config_errors: false`) **لا** تُعاد محاولة صفوف `config_error` تلقائيًا لمنع عواصف إعادة المحاولة أثناء وجود خلل في إعدادات Firebase أو الصلاحيات.
+- بعد إصلاح الإعدادات (مثل `FIREBASE_SERVICE_ACCOUNT_JSON` أو مطابقة `project_id`/`sender_id`)، شغّل Workflow يدويًا من GitHub Actions عبر **Run workflow** مع تفعيل الخيار `include_config_errors = true` مرة واحدة.
+- عندئذٍ يُسمح باستعادة صفوف `config_error` فقط، مع تخطي جميع الأجهزة التي وصلها الإشعار بنجاح (`sent`) أو التي تعطّلت نهائيًا (`permanent_failed`).
+
+### تحليل مهلة Webhook (10 ثوانٍ) مقابل مهلة الحجز (60 ثانية)
+
+- **حجز كل جهاز قبل إرساله مباشرةً (Claim-Just-Before-Send):** لا يتم حجز جميع الأجهزة مسبقًا دفعة واحدة.
+  - إذا توقف الـ Worker في منتصف إرسال إشعار لـ 3 أجهزة (الجهاز 1 = `sent`، الجهاز 2 = `sending` قيد الإرسال وتوقف العامل، الجهاز 3 = لم يُلمس بعد):
+    - يظل الجهاز 1 متخطّى دائمًا (`sent`).
+    - يبقى الجهاز 3 بدون حجز، فيلتقطه مسار إعادة المحاولة فورًا دون انتظار 60 ثانية.
+    - يبقى الجهاز 2 محميًا بمهلة الحجز (60 ثانية) حتى لا يحدث إرسال مكرر إذا كان طلب FCM البطيء لا يزال جاريًا بعد انتهاء مهلة Webhook (10 ثوانٍ). وبعد انتهاء الـ 60 ثانية يستعيده Worker إعادة المحاولة مع `lease_token` جديد ويرفض أي استجابة متأخرة من العامل القديم.
+- **مهلة لكل طلب FCM فردي (`DEFAULT_FCM_SEND_TIMEOUT_MS = 10_000`):** تستخدم الدالة `AbortController` لإلغاء أي طلب FCM متوقف بعد 10 ثوانٍ وتحويله إلى `retryable_failed` (`NETWORK_ERROR`) حتى لا يتجاوز عمر الطلب مهلة الحجز.
+
+### حدود exactly-once (بشفافية)
+
+- لا يدّعي النظام ضمان `exactly-once` بنسبة 100%؛ ففي الحالة النادرة التي يقبل فيها FCM الرسالة ثم يتوقف الخادم قبل تنفيذ `complete_fcm_delivery_attempt` في قاعدة البيانات، قد تُستعاد المحاولة بعد انتهاء مهلة `lease_expires_at` (60 ثانية) ويُعاد إرسال الإشعار لذلك الجهاز.
+- تم إضافة `android.notification.tag` و`android.collapse_key` بقيمة `notification_id` لتقليل التكرار المرئي على هاتف Android كطبقة دفاع إضافية.
+
