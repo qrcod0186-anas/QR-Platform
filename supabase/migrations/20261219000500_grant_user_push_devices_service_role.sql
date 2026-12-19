@@ -58,11 +58,20 @@ END $$;
 -- 2. Lock down anon explicitly (zero privileges)
 REVOKE ALL ON TABLE public.user_push_devices FROM anon;
 
--- 3. Grant minimal server privileges to service_role only
+-- 3. Remove inherited/default and previously granted service_role privileges.
+-- Column-level UPDATE grants are revoked separately because table-level REVOKE
+-- does not remove independently granted column privileges.
+REVOKE ALL ON TABLE public.user_push_devices FROM service_role;
+REVOKE UPDATE (id, owner_user_id, device_token, platform, last_seen_at, created_at)
+  ON TABLE public.user_push_devices FROM service_role;
+REVOKE UPDATE (is_enabled, updated_at)
+  ON TABLE public.user_push_devices FROM service_role;
+
+-- 4. Grant minimal server privileges to service_role only
 GRANT SELECT ON TABLE public.user_push_devices TO service_role;
 GRANT UPDATE (is_enabled, updated_at) ON TABLE public.user_push_devices TO service_role;
 
--- 4. Post-change security assertions
+-- 5. Post-change security assertions
 DO $$
 BEGIN
   IF has_table_privilege('anon', 'public.user_push_devices', 'SELECT')
@@ -70,6 +79,23 @@ BEGIN
      OR has_table_privilege('anon', 'public.user_push_devices', 'UPDATE')
      OR has_table_privilege('anon', 'public.user_push_devices', 'DELETE') THEN
     RAISE EXCEPTION 'Post-check failed: anon must NOT have any privileges on public.user_push_devices.';
+  END IF;
+
+  IF has_table_privilege('service_role', 'public.user_push_devices', 'INSERT')
+     OR has_table_privilege('service_role', 'public.user_push_devices', 'DELETE')
+     OR has_table_privilege('service_role', 'public.user_push_devices', 'TRUNCATE')
+     OR has_table_privilege('service_role', 'public.user_push_devices', 'REFERENCES')
+     OR has_table_privilege('service_role', 'public.user_push_devices', 'TRIGGER') THEN
+    RAISE EXCEPTION 'Post-check failed: service_role has excessive table privileges on public.user_push_devices.';
+  END IF;
+
+  IF has_column_privilege('service_role', 'public.user_push_devices', 'id', 'UPDATE')
+     OR has_column_privilege('service_role', 'public.user_push_devices', 'owner_user_id', 'UPDATE')
+     OR has_column_privilege('service_role', 'public.user_push_devices', 'device_token', 'UPDATE')
+     OR has_column_privilege('service_role', 'public.user_push_devices', 'platform', 'UPDATE')
+     OR has_column_privilege('service_role', 'public.user_push_devices', 'last_seen_at', 'UPDATE')
+     OR has_column_privilege('service_role', 'public.user_push_devices', 'created_at', 'UPDATE') THEN
+    RAISE EXCEPTION 'Post-check failed: service_role has UPDATE on a disallowed user_push_devices column.';
   END IF;
 
   IF NOT has_table_privilege('service_role', 'public.user_push_devices', 'SELECT') THEN
