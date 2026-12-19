@@ -21,6 +21,11 @@ on:
         required: false
         default: false
         type: boolean
+      include_exhausted:
+        description: 'Give exhausted notifications/devices one controlled manual recovery try after fixing the root cause (never resends sent devices)'
+        required: false
+        default: false
+        type: boolean
 
 permissions: {}
 
@@ -38,6 +43,7 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           FCM_INTERNAL_WEBHOOK_SECRET: ${{ secrets.FCM_INTERNAL_WEBHOOK_SECRET }}
           INCLUDE_CONFIG_ERRORS: ${{ github.event_name == 'workflow_dispatch' && inputs.include_config_errors && 'true' || 'false' }}
+          INCLUDE_EXHAUSTED: ${{ github.event_name == 'workflow_dispatch' && inputs.include_exhausted && 'true' || 'false' }}
         run: |
           set -euo pipefail
 
@@ -47,14 +53,13 @@ jobs:
           fi
 
           BASE_URL="${SUPABASE_URL%/}"
-          if [ "${INCLUDE_CONFIG_ERRORS}" = "true" ]; then
-            PAYLOAD='{"action":"retry_pending","limit":20,"include_config_errors":true}'
-          else
-            PAYLOAD='{"action":"retry_pending","limit":20,"include_config_errors":false}'
-          fi
+          PAYLOAD="{\"action\":\"retry_pending\",\"limit\":20,\"include_config_errors\":${INCLUDE_CONFIG_ERRORS},\"include_exhausted\":${INCLUDE_EXHAUSTED}}"
+
+          RESPONSE_FILE="$(mktemp)"
+          trap 'rm -f "${RESPONSE_FILE}"' EXIT
 
           HTTP_STATUS="$(curl --silent --show-error \
-            --output /dev/null \
+            --output "${RESPONSE_FILE}" \
             --write-out '%{http_code}' \
             --max-time 50 \
             -X POST "${BASE_URL}/functions/v1/send-fcm-notification" \
@@ -63,6 +68,10 @@ jobs:
             -d "${PAYLOAD}")"
 
           echo "FCM retry sweep finished with HTTP status: ${HTTP_STATUS}"
+          if command -v jq >/dev/null 2>&1 && jq -e 'type == "object"' "${RESPONSE_FILE}" >/dev/null 2>&1; then
+            jq -r '"scanned=\(.scanned // 0 | tonumber) processed=\(.processed // 0 | tonumber) succeeded=\(.succeeded // 0 | tonumber) retryable=\(.retryable // 0 | tonumber) config_errors=\(.config_errors // 0 | tonumber) exhausted=\(.exhausted // 0 | tonumber) exhausted_notifications=\(.exhausted_notifications // 0 | tonumber) exhausted_device_attempts=\(.exhausted_device_attempts // 0 | tonumber)"' "${RESPONSE_FILE}" || true
+          fi
+
           if [ "${HTTP_STATUS}" -ne 200 ]; then
             exit 1
           fi

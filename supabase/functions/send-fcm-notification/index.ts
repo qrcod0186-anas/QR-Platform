@@ -33,12 +33,27 @@ import {
   getFcmDispatchHttpStatus,
   type FcmDeliveryAttemptStatus,
   type FcmDeliveryAttemptStore,
+  type FcmNotificationDispatchStatus,
+  type FcmNotificationDispatchStore,
   type FcmPendingRetryStore,
   type PushDevicesAdminStore,
 } from '../_shared/fcm.ts';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DEFAULT_UNPROCESSED_LOOKBACK_HOURS = 24;
+
+function parseOptionalIsoCutoff(rawValue: string | undefined): string | null {
+  const trimmed = rawValue?.trim() ?? '';
+  if (!trimmed) {
+    return null;
+  }
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) {
+    return null;
+  }
+  return new Date(ms).toISOString();
+}
 
 function jsonResponse(body: Record<string, unknown>, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -197,16 +212,147 @@ function createAdminStores(supabaseAdmin: ReturnType<typeof createClient>) {
     },
   };
 
+  const notificationDispatchStore: FcmNotificationDispatchStore = {
+    async claimDispatch({
+      notificationId,
+      leaseSeconds,
+      maxAttempts,
+      nowIso,
+      allowConfigErrorRetry,
+      allowExhaustedRetry,
+    }) {
+      const { data, error } = await supabaseAdmin.rpc('claim_fcm_notification_dispatch', {
+        p_notification_id: notificationId,
+        p_lease_seconds: leaseSeconds,
+        p_max_attempts: maxAttempts,
+        p_now: nowIso,
+        p_allow_config_error_retry: Boolean(allowConfigErrorRetry),
+        p_allow_exhausted_retry: Boolean(allowExhaustedRetry),
+      });
+
+      if (error || typeof data !== 'object' || data === null) {
+        return { ok: false, errorCode: 'DISPATCH_CLAIM_RPC_FAILED' };
+      }
+
+      const rec = data as {
+        claimed?: unknown;
+        status?: unknown;
+        attempt_count?: unknown;
+        lease_token?: unknown;
+        lease_expires_at?: unknown;
+      };
+      const attemptCount =
+        typeof rec.attempt_count === 'number' && Number.isFinite(rec.attempt_count)
+          ? rec.attempt_count
+          : 0;
+
+      if (rec.claimed === true) {
+        if (typeof rec.lease_token !== 'string' || !UUID_REGEX.test(rec.lease_token)) {
+          return { ok: false, errorCode: 'INVALID_DISPATCH_LEASE_TOKEN' };
+        }
+        return {
+          ok: true,
+          claimed: true,
+          status: 'processing',
+          attemptCount,
+          leaseToken: rec.lease_token,
+          leaseExpiresAt:
+            typeof rec.lease_expires_at === 'string' ? rec.lease_expires_at : nowIso,
+        };
+      }
+
+      const existingStatus =
+        typeof rec.status === 'string'
+          ? (rec.status as FcmNotificationDispatchStatus | 'conflict')
+          : 'conflict';
+      return {
+        ok: true,
+        claimed: false,
+        status: existingStatus,
+        attemptCount,
+        leaseExpiresAt:
+          typeof rec.lease_expires_at === 'string' ? rec.lease_expires_at : null,
+      };
+    },
+
+    async completeDispatch({
+      notificationId,
+      leaseToken,
+      status,
+      errorCode,
+      maxAttempts,
+      nowIso,
+    }) {
+      const { data, error } = await supabaseAdmin.rpc(
+        'complete_fcm_notification_dispatch',
+        {
+          p_notification_id: notificationId,
+          p_lease_token: leaseToken,
+          p_status: status,
+          p_error_code: errorCode,
+          p_max_attempts: maxAttempts,
+          p_now: nowIso,
+        }
+      );
+
+      if (error || typeof data !== 'object' || data === null) {
+        return { ok: false, errorCode: 'DISPATCH_COMPLETE_RPC_FAILED' };
+      }
+
+      const rec = data as {
+        updated?: unknown;
+        status?: unknown;
+        attempt_count?: unknown;
+      };
+      return {
+        ok: true,
+        updated: rec.updated === true,
+        status:
+          typeof rec.status === 'string'
+            ? (rec.status as FcmNotificationDispatchStatus | 'missing')
+            : 'missing',
+        attemptCount:
+          typeof rec.attempt_count === 'number' && Number.isFinite(rec.attempt_count)
+            ? rec.attempt_count
+            : undefined,
+      };
+    },
+  };
+
+  const optionalCutoffIso = parseOptionalIsoCutoff(
+    Deno.env.get('FCM_DISPATCH_ENABLED_SINCE')
+  );
+
   const retryStore: FcmPendingRetryStore = {
     async listPendingNotificationIds({
       limit,
       maxAttempts,
       nowIso,
       includeConfigErrors,
+      includeExhausted,
     }) {
       const perQueryLimit = Math.max(limit * 3, 20);
 
-      const retryablePromise = supabaseAdmin
+      // 1. Notification-level retries & expired processing leases (covers DB failures before first device row)
+      const notifRetryablePromise = supabaseAdmin
+        .from('fcm_notification_dispatches')
+        .select('notification_id')
+        .eq('status', 'retryable_failed')
+        .lt('attempt_count', maxAttempts)
+        .order('updated_at', { ascending: true })
+        .limit(perQueryLimit);
+
+      const notifExpiredPromise = supabaseAdmin
+        .from('fcm_notification_dispatches')
+        .select('notification_id')
+        .eq('status', 'processing')
+        .lte('lease_expires_at', nowIso)
+        .lt('attempt_count', maxAttempts)
+        .order('lease_expires_at', { ascending: true })
+        .limit(perQueryLimit);
+
+      // 2. Device-level retries & expired sending leases (backwards-compatible with pre-000700 rows)
+      const deviceRetryablePromise = supabaseAdmin
         .from('fcm_delivery_attempts')
         .select('notification_id')
         .eq('status', 'retryable_failed')
@@ -214,7 +360,7 @@ function createAdminStores(supabaseAdmin: ReturnType<typeof createClient>) {
         .order('updated_at', { ascending: true })
         .limit(perQueryLimit);
 
-      const expiredLeasePromise = supabaseAdmin
+      const deviceExpiredPromise = supabaseAdmin
         .from('fcm_delivery_attempts')
         .select('notification_id')
         .eq('status', 'sending')
@@ -223,7 +369,25 @@ function createAdminStores(supabaseAdmin: ReturnType<typeof createClient>) {
         .order('lease_expires_at', { ascending: true })
         .limit(perQueryLimit);
 
-      const configErrorPromise = includeConfigErrors
+      // 3. Unprocessed owner_notifications created after migration watermark (missed Webhook / failed pre-claim)
+      const unprocessedPromise = supabaseAdmin.rpc('list_unprocessed_fcm_notifications', {
+        p_limit: perQueryLimit,
+        p_now: nowIso,
+        p_lookback_hours: DEFAULT_UNPROCESSED_LOOKBACK_HOURS,
+        p_since: optionalCutoffIso,
+      });
+
+      // 4. Optional config_error recovery (manual workflow_dispatch only)
+      const notifConfigErrorPromise = includeConfigErrors
+        ? supabaseAdmin
+            .from('fcm_notification_dispatches')
+            .select('notification_id')
+            .eq('status', 'config_error')
+            .order('updated_at', { ascending: true })
+            .limit(perQueryLimit)
+        : Promise.resolve({ data: [] as Array<{ notification_id?: unknown }>, error: null });
+
+      const deviceConfigErrorPromise = includeConfigErrors
         ? supabaseAdmin
             .from('fcm_delivery_attempts')
             .select('notification_id')
@@ -232,21 +396,92 @@ function createAdminStores(supabaseAdmin: ReturnType<typeof createClient>) {
             .limit(perQueryLimit)
         : Promise.resolve({ data: [] as Array<{ notification_id?: unknown }>, error: null });
 
-      const [retryableRes, expiredLeaseRes, configErrorRes] = await Promise.all([
-        retryablePromise,
-        expiredLeasePromise,
-        configErrorPromise,
+      // 5. Optional exhausted recovery (manual workflow_dispatch only; never on cron schedule)
+      const notifExhaustedPromise = includeExhausted
+        ? supabaseAdmin
+            .from('fcm_notification_dispatches')
+            .select('notification_id')
+            .eq('status', 'exhausted')
+            .order('updated_at', { ascending: true })
+            .limit(perQueryLimit)
+        : Promise.resolve({ data: [] as Array<{ notification_id?: unknown }>, error: null });
+
+      const deviceExhaustedRetryablePromise = includeExhausted
+        ? supabaseAdmin
+            .from('fcm_delivery_attempts')
+            .select('notification_id')
+            .eq('status', 'retryable_failed')
+            .gte('attempt_count', maxAttempts)
+            .order('updated_at', { ascending: true })
+            .limit(perQueryLimit)
+        : Promise.resolve({ data: [] as Array<{ notification_id?: unknown }>, error: null });
+
+      const deviceExhaustedExpiredPromise = includeExhausted
+        ? supabaseAdmin
+            .from('fcm_delivery_attempts')
+            .select('notification_id')
+            .eq('status', 'sending')
+            .lte('lease_expires_at', nowIso)
+            .gte('attempt_count', maxAttempts)
+            .order('lease_expires_at', { ascending: true })
+            .limit(perQueryLimit)
+        : Promise.resolve({ data: [] as Array<{ notification_id?: unknown }>, error: null });
+
+      const [
+        notifRetryableRes,
+        notifExpiredRes,
+        deviceRetryableRes,
+        deviceExpiredRes,
+        unprocessedRes,
+        notifConfigRes,
+        deviceConfigRes,
+        notifExhaustedRes,
+        deviceExhaustedRetryableRes,
+        deviceExhaustedExpiredRes,
+      ] = await Promise.all([
+        notifRetryablePromise,
+        notifExpiredPromise,
+        deviceRetryablePromise,
+        deviceExpiredPromise,
+        unprocessedPromise,
+        notifConfigErrorPromise,
+        deviceConfigErrorPromise,
+        notifExhaustedPromise,
+        deviceExhaustedRetryablePromise,
+        deviceExhaustedExpiredPromise,
       ]);
 
-      if (retryableRes.error || expiredLeaseRes.error || configErrorRes.error) {
+      if (
+        notifRetryableRes.error ||
+        notifExpiredRes.error ||
+        deviceRetryableRes.error ||
+        deviceExpiredRes.error ||
+        unprocessedRes.error ||
+        notifConfigRes.error ||
+        deviceConfigRes.error ||
+        notifExhaustedRes.error ||
+        deviceExhaustedRetryableRes.error ||
+        deviceExhaustedExpiredRes.error
+      ) {
         return { ok: false };
       }
 
+      const unprocessedRows = Array.isArray(unprocessedRes.data)
+        ? (unprocessedRes.data as Array<{ notification_id?: unknown }>)
+        : [];
+
       const ids = new Set<string>();
       for (const row of [
-        ...(expiredLeaseRes.data ?? []),
-        ...(retryableRes.data ?? []),
-        ...(configErrorRes.data ?? []),
+        ...(notifExpiredRes.data ?? []),
+        ...(deviceExpiredRes.data ?? []),
+        ...(notifRetryableRes.data ?? []),
+        ...(deviceRetryableRes.data ?? []),
+        ...unprocessedRows,
+        ...(notifConfigRes.data ?? []),
+        ...(deviceConfigRes.data ?? []),
+        ...(notifExhaustedRes.data ?? []),
+        ...(deviceExhaustedRetryableRes.data ?? []),
+        ...(deviceExhaustedExpiredRes.data ?? []),
       ]) {
         if (typeof row.notification_id === 'string') {
           const id = row.notification_id.trim();
@@ -260,6 +495,30 @@ function createAdminStores(supabaseAdmin: ReturnType<typeof createClient>) {
       }
 
       return { ok: true, notificationIds: Array.from(ids) };
+    },
+
+    async countExhausted({ maxAttempts }) {
+      const [notifRes, deviceRes] = await Promise.all([
+        supabaseAdmin
+          .from('fcm_notification_dispatches')
+          .select('notification_id', { count: 'exact', head: true })
+          .eq('status', 'exhausted'),
+        supabaseAdmin
+          .from('fcm_delivery_attempts')
+          .select('id', { count: 'exact', head: true })
+          .in('status', ['retryable_failed', 'sending'])
+          .gte('attempt_count', maxAttempts),
+      ]);
+
+      if (notifRes.error || deviceRes.error) {
+        return { ok: false };
+      }
+
+      return {
+        ok: true,
+        notifications: notifRes.count ?? 0,
+        deviceAttempts: deviceRes.count ?? 0,
+      };
     },
 
     async getNotificationById(notificationId: string) {
@@ -296,7 +555,7 @@ function createAdminStores(supabaseAdmin: ReturnType<typeof createClient>) {
     },
   };
 
-  return { store, attemptStore, retryStore };
+  return { store, notificationDispatchStore, attemptStore, retryStore };
 }
 
 Deno.serve(async (req: Request) => {
@@ -320,6 +579,7 @@ Deno.serve(async (req: Request) => {
     action?: unknown;
     limit?: unknown;
     include_config_errors?: unknown;
+    include_exhausted?: unknown;
     notification_id?: unknown;
     type?: unknown;
     table?: unknown;
@@ -335,7 +595,8 @@ Deno.serve(async (req: Request) => {
   const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
-  const { store, attemptStore, retryStore } = createAdminStores(supabaseAdmin);
+  const { store, notificationDispatchStore, attemptStore, retryStore } =
+    createAdminStores(supabaseAdmin);
 
   // Automatic scheduled retry mode (used by .github/workflows/fcm-retry.yml)
   if (body.action !== undefined) {
@@ -349,13 +610,16 @@ Deno.serve(async (req: Request) => {
         : DEFAULT_FCM_RETRY_BATCH_LIMIT;
     const limit = Math.max(1, Math.min(rawLimit, 50));
     const includeConfigErrors = body.include_config_errors === true;
+    const includeExhausted = body.include_exhausted === true;
 
     const batch = await dispatchPendingFcmRetries(
       {
         store,
+        notificationDispatchStore,
         attemptStore,
         retryStore,
         leaseSeconds: DEFAULT_FCM_LEASE_SECONDS,
+        maxAttempts: DEFAULT_FCM_RETRY_MAX_ATTEMPTS,
         sendTimeoutMs: DEFAULT_FCM_SEND_TIMEOUT_MS,
         getServiceAccountJson: () => Deno.env.get('FIREBASE_SERVICE_ACCOUNT_JSON'),
       },
@@ -363,6 +627,7 @@ Deno.serve(async (req: Request) => {
         limit,
         maxAttempts: DEFAULT_FCM_RETRY_MAX_ATTEMPTS,
         includeConfigErrors,
+        includeExhausted,
       }
     );
 
@@ -371,11 +636,15 @@ Deno.serve(async (req: Request) => {
         ok: batch.ok,
         action: 'retry_pending',
         include_config_errors: batch.includeConfigErrors,
+        include_exhausted: batch.includeExhausted,
         scanned: batch.scanned,
         processed: batch.processed,
         succeeded: batch.succeeded,
         retryable: batch.retryable,
         config_errors: batch.configErrors,
+        exhausted: batch.exhausted,
+        exhausted_notifications: batch.exhaustedNotifications,
+        exhausted_device_attempts: batch.exhaustedDeviceAttempts,
         permanent_only: batch.permanentOnly,
         skipped: batch.skipped,
         missing_notifications: batch.missingNotifications,
@@ -434,8 +703,10 @@ Deno.serve(async (req: Request) => {
   const summary = await dispatchFcmForOwnerNotification(
     {
       store,
+      notificationDispatchStore,
       attemptStore,
       leaseSeconds: DEFAULT_FCM_LEASE_SECONDS,
+      maxAttempts: DEFAULT_FCM_RETRY_MAX_ATTEMPTS,
       sendTimeoutMs: DEFAULT_FCM_SEND_TIMEOUT_MS,
       getServiceAccountJson: () => Deno.env.get('FIREBASE_SERVICE_ACCOUNT_JSON'),
     },

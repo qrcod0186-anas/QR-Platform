@@ -45,6 +45,14 @@ export type FcmDeliveryAttemptStatus =
   | 'permanent_failed'
   | 'config_error';
 
+export type FcmNotificationDispatchStatus =
+  | 'processing'
+  | 'completed'
+  | 'no_enabled_devices'
+  | 'retryable_failed'
+  | 'config_error'
+  | 'exhausted';
+
 export const DEFAULT_FCM_LEASE_SECONDS = 60;
 
 export interface FcmDispatchSummary {
@@ -66,7 +74,13 @@ export interface FcmDispatchSummary {
     | 'firebase_env_invalid'
     | 'no_enabled_devices'
     | 'oauth_token_failed'
-    | 'device_lookup_failed';
+    | 'device_lookup_failed'
+    | 'notification_already_completed'
+    | 'notification_no_enabled_devices'
+    | 'notification_in_flight'
+    | 'notification_config_error'
+    | 'notification_exhausted'
+    | 'notification_dispatch_claim_failed';
 }
 
 export interface PushDevicesAdminStore {
@@ -135,17 +149,84 @@ export interface FcmDeliveryAttemptStore {
   }): Promise<CompleteFcmAttemptResult>;
 }
 
+export type ClaimFcmNotificationDispatchResult =
+  | {
+      ok: true;
+      claimed: true;
+      status: 'processing';
+      attemptCount: number;
+      leaseToken: string;
+      leaseExpiresAt: string;
+    }
+  | {
+      ok: true;
+      claimed: false;
+      status: FcmNotificationDispatchStatus | 'conflict';
+      attemptCount: number;
+      leaseExpiresAt?: string | null;
+    }
+  | {
+      ok: false;
+      errorCode: string;
+    };
+
+export type CompleteFcmNotificationDispatchResult =
+  | {
+      ok: true;
+      updated: boolean;
+      status: FcmNotificationDispatchStatus | 'missing';
+      attemptCount?: number;
+    }
+  | {
+      ok: false;
+      errorCode: string;
+    };
+
+/**
+ * Persistent notification-level dispatch store backed by
+ * `public.fcm_notification_dispatches` RPCs (`claim_fcm_notification_dispatch`
+ * / `complete_fcm_notification_dispatch`).
+ * Ensures missed Webhooks, pre-claim DB failures, zero-device notifications,
+ * and exhausted retry counts are all tracked durably without relying on a
+ * per-device row existing first.
+ */
+export interface FcmNotificationDispatchStore {
+  claimDispatch(params: {
+    notificationId: string;
+    leaseSeconds: number;
+    maxAttempts: number;
+    nowIso: string;
+    allowConfigErrorRetry?: boolean;
+    allowExhaustedRetry?: boolean;
+  }): Promise<ClaimFcmNotificationDispatchResult>;
+  completeDispatch(params: {
+    notificationId: string;
+    leaseToken: string;
+    status: Exclude<FcmNotificationDispatchStatus, 'processing'>;
+    errorCode: string | null;
+    maxAttempts: number;
+    nowIso: string;
+  }): Promise<CompleteFcmNotificationDispatchResult>;
+}
+
 export interface FcmPendingRetryStore {
   listPendingNotificationIds(params: {
     limit: number;
     maxAttempts: number;
     nowIso: string;
     includeConfigErrors: boolean;
+    includeExhausted?: boolean;
   }): Promise<{ ok: true; notificationIds: string[] } | { ok: false }>;
   getNotificationById(
     notificationId: string
   ): Promise<
     | { ok: true; notification: FcmNotificationInput | null }
+    | { ok: false }
+  >;
+  countExhausted?(params: {
+    maxAttempts: number;
+  }): Promise<
+    | { ok: true; notifications: number; deviceAttempts: number }
     | { ok: false }
   >;
 }
@@ -158,11 +239,15 @@ export interface FcmRetryBatchSummary {
   succeeded: number;
   retryable: number;
   configErrors: number;
+  exhausted: number;
+  exhaustedNotifications: number;
+  exhaustedDeviceAttempts: number;
   permanentOnly: number;
   skipped: number;
   missingNotifications: number;
   lookupFailed: boolean;
   includeConfigErrors: boolean;
+  includeExhausted: boolean;
 }
 
 export interface PushDevicesDeleteCleanupStore {
@@ -179,10 +264,13 @@ export const DEFAULT_FCM_RETRY_BATCH_LIMIT = 20;
 export interface FcmDispatcherDeps {
   store: PushDevicesAdminStore;
   getServiceAccountJson: () => string | undefined;
+  notificationDispatchStore?: FcmNotificationDispatchStore;
   attemptStore?: FcmDeliveryAttemptStore;
   leaseSeconds?: number;
+  maxAttempts?: number;
   sendTimeoutMs?: number;
   allowConfigErrorRetry?: boolean;
+  allowExhaustedRetry?: boolean;
   fetchImpl?: typeof fetch;
   now?: () => Date;
 }
@@ -668,16 +756,24 @@ export function getFcmDispatchHttpStatus(summary: FcmDispatchSummary): number {
 function finalizeDispatchOutcome(summary: FcmDispatchSummary): FcmDispatchOutcome {
   if (
     summary.skippedReason === 'firebase_env_missing' ||
-    summary.skippedReason === 'firebase_env_invalid'
+    summary.skippedReason === 'firebase_env_invalid' ||
+    summary.skippedReason === 'notification_config_error'
   ) {
     return 'config_error';
   }
-  if (summary.skippedReason === 'no_enabled_devices') {
+  if (
+    summary.skippedReason === 'no_enabled_devices' ||
+    summary.skippedReason === 'notification_already_completed' ||
+    summary.skippedReason === 'notification_no_enabled_devices' ||
+    summary.skippedReason === 'notification_exhausted'
+  ) {
     return 'skipped';
   }
   if (
     summary.skippedReason === 'oauth_token_failed' ||
-    summary.skippedReason === 'device_lookup_failed'
+    summary.skippedReason === 'device_lookup_failed' ||
+    summary.skippedReason === 'notification_in_flight' ||
+    summary.skippedReason === 'notification_dispatch_claim_failed'
   ) {
     return 'retryable_failure';
   }
@@ -733,8 +829,13 @@ export async function dispatchFcmForOwnerNotification(
   const nowDate = deps.now ? deps.now() : new Date();
   const nowIso = nowDate.toISOString();
   const leaseSeconds = deps.leaseSeconds ?? DEFAULT_FCM_LEASE_SECONDS;
+  const maxAttempts = Math.max(
+    1,
+    Math.min(deps.maxAttempts ?? DEFAULT_FCM_RETRY_MAX_ATTEMPTS, 20)
+  );
   const sendTimeoutMs = deps.sendTimeoutMs ?? DEFAULT_FCM_SEND_TIMEOUT_MS;
   const allowConfigErrorRetry = Boolean(deps.allowConfigErrorRetry);
+  const allowExhaustedRetry = Boolean(deps.allowExhaustedRetry);
   const safeNotificationId =
     typeof input.notificationId === 'string' &&
     UUID_REGEX.test(input.notificationId.trim())
@@ -755,6 +856,95 @@ export async function dispatchFcmForOwnerNotification(
     stateWriteFailures: 0,
     tokenDisableFailures: 0,
     disabledCount: 0,
+  };
+
+  let dispatchLeaseToken: string | null = null;
+
+  const finalizeNotificationDispatch = async (
+    forcedStatus?: Exclude<FcmNotificationDispatchStatus, 'processing'>,
+    forcedErrorCode?: string | null
+  ): Promise<void> => {
+    if (
+      !safeNotificationId ||
+      !deps.notificationDispatchStore ||
+      !dispatchLeaseToken
+    ) {
+      return;
+    }
+
+    let status: Exclude<FcmNotificationDispatchStatus, 'processing'>;
+    let errorCode: string | null = null;
+
+    if (forcedStatus) {
+      status = forcedStatus;
+      errorCode = forcedErrorCode ?? null;
+    } else if (summary.skippedReason === 'firebase_env_missing') {
+      status = 'config_error';
+      errorCode = 'FIREBASE_ENV_MISSING';
+    } else if (summary.skippedReason === 'firebase_env_invalid') {
+      status = 'config_error';
+      errorCode = 'FIREBASE_ENV_INVALID';
+    } else if (summary.skippedReason === 'device_lookup_failed') {
+      status = 'retryable_failed';
+      errorCode = 'DEVICE_LOOKUP_FAILED';
+    } else if (summary.skippedReason === 'no_enabled_devices') {
+      status = 'no_enabled_devices';
+    } else if (summary.skippedReason === 'oauth_token_failed') {
+      status = 'retryable_failed';
+      errorCode = 'OAUTH_TOKEN_FAILED';
+    } else if (
+      summary.outcome === 'sent' ||
+      summary.outcome === 'permanent_failure'
+    ) {
+      status = 'completed';
+    } else if (summary.outcome === 'config_error') {
+      status = 'config_error';
+      errorCode = 'CONFIG_ERROR';
+    } else {
+      status = 'retryable_failed';
+      if (summary.stateWriteFailures > 0) {
+        errorCode = 'STATE_WRITE_FAILED';
+      } else if (summary.tokenDisableFailures > 0) {
+        errorCode = 'TOKEN_DISABLE_FAILED';
+      } else if (summary.skippedInFlight > 0) {
+        errorCode = 'IN_FLIGHT_DEVICES';
+      } else {
+        errorCode = 'RETRYABLE_FAILURE';
+      }
+    }
+
+    try {
+      const completeRes = await deps.notificationDispatchStore.completeDispatch({
+        notificationId: safeNotificationId,
+        leaseToken: dispatchLeaseToken,
+        status,
+        errorCode,
+        maxAttempts,
+        nowIso,
+      });
+
+      if (!completeRes.ok) {
+        summary.stateWriteFailures += 1;
+        summary.outcome = finalizeDispatchOutcome(summary);
+        return;
+      }
+
+      if (!completeRes.updated) {
+        const alreadyTerminal =
+          (status === 'completed' && completeRes.status === 'completed') ||
+          (status === 'no_enabled_devices' &&
+            completeRes.status === 'no_enabled_devices');
+        if (!alreadyTerminal) {
+          summary.stateWriteFailures += 1;
+          summary.outcome = finalizeDispatchOutcome(summary);
+        }
+      }
+    } catch {
+      summary.stateWriteFailures += 1;
+      summary.outcome = finalizeDispatchOutcome(summary);
+    } finally {
+      dispatchLeaseToken = null;
+    }
   };
 
   const recordCompletion = async (
@@ -819,10 +1009,57 @@ export async function dispatchFcmForOwnerNotification(
   };
 
   try {
+    // Step 0: Notification-level atomic lease claim BEFORE Firebase check or device lookup.
+    // Closes the gap where a DB failure before the first per-device row loses the notification.
+    if (safeNotificationId && deps.notificationDispatchStore) {
+      let claimDispatchRes: ClaimFcmNotificationDispatchResult;
+      try {
+        claimDispatchRes = await deps.notificationDispatchStore.claimDispatch({
+          notificationId: safeNotificationId,
+          leaseSeconds,
+          maxAttempts,
+          nowIso,
+          allowConfigErrorRetry,
+          allowExhaustedRetry,
+        });
+      } catch {
+        claimDispatchRes = { ok: false, errorCode: 'DISPATCH_CLAIM_EXCEPTION' };
+      }
+
+      if (!claimDispatchRes.ok) {
+        summary.stateWriteFailures += 1;
+        summary.skippedReason = 'notification_dispatch_claim_failed';
+        summary.outcome = finalizeDispatchOutcome(summary);
+        return summary;
+      }
+
+      if (!claimDispatchRes.claimed) {
+        if (claimDispatchRes.status === 'completed') {
+          summary.skippedReason = 'notification_already_completed';
+        } else if (claimDispatchRes.status === 'no_enabled_devices') {
+          summary.skippedReason = 'notification_no_enabled_devices';
+        } else if (claimDispatchRes.status === 'processing') {
+          summary.skippedReason = 'notification_in_flight';
+        } else if (claimDispatchRes.status === 'config_error') {
+          summary.skippedReason = 'notification_config_error';
+        } else if (claimDispatchRes.status === 'exhausted') {
+          summary.skippedReason = 'notification_exhausted';
+        } else {
+          summary.stateWriteFailures += 1;
+          summary.skippedReason = 'notification_dispatch_claim_failed';
+        }
+        summary.outcome = finalizeDispatchOutcome(summary);
+        return summary;
+      }
+
+      dispatchLeaseToken = claimDispatchRes.leaseToken;
+    }
+
     const accountRes = parseFirebaseServiceAccount(deps.getServiceAccountJson());
     if (!accountRes.ok) {
       summary.skippedReason = accountRes.reason;
       summary.outcome = finalizeDispatchOutcome(summary);
+      await finalizeNotificationDispatch();
       return summary;
     }
 
@@ -830,6 +1067,7 @@ export async function dispatchFcmForOwnerNotification(
     if (!tokenListRes.ok) {
       summary.skippedReason = 'device_lookup_failed';
       summary.outcome = finalizeDispatchOutcome(summary);
+      await finalizeNotificationDispatch();
       return summary;
     }
 
@@ -844,6 +1082,7 @@ export async function dispatchFcmForOwnerNotification(
     if (uniqueTokens.length === 0) {
       summary.skippedReason = 'no_enabled_devices';
       summary.outcome = finalizeDispatchOutcome(summary);
+      await finalizeNotificationDispatch();
       return summary;
     }
 
@@ -921,6 +1160,7 @@ export async function dispatchFcmForOwnerNotification(
         await recordCompletion(device, 'retryable_failed', 'OAUTH_TOKEN_FAILED');
         summary.skippedReason = 'oauth_token_failed';
         summary.outcome = finalizeDispatchOutcome(summary);
+        await finalizeNotificationDispatch();
         return summary;
       }
 
@@ -990,6 +1230,7 @@ export async function dispatchFcmForOwnerNotification(
     }
 
     summary.outcome = finalizeDispatchOutcome(summary);
+    await finalizeNotificationDispatch();
     return summary;
   } catch {
     if (!summary.skippedReason && summary.attempted === 0) {
@@ -997,6 +1238,7 @@ export async function dispatchFcmForOwnerNotification(
       summary.failed += 1;
     }
     summary.outcome = finalizeDispatchOutcome(summary);
+    await finalizeNotificationDispatch('retryable_failed', 'DISPATCH_EXCEPTION');
     return summary;
   }
 }
@@ -1015,6 +1257,7 @@ export async function dispatchPendingFcmRetries(
     limit?: number;
     maxAttempts?: number;
     includeConfigErrors?: boolean;
+    includeExhausted?: boolean;
   }
 ): Promise<FcmRetryBatchSummary> {
   const nowDate = deps.now ? deps.now() : new Date();
@@ -1028,6 +1271,7 @@ export async function dispatchPendingFcmRetries(
     Math.min(options?.maxAttempts ?? DEFAULT_FCM_RETRY_MAX_ATTEMPTS, 20)
   );
   const includeConfigErrors = Boolean(options?.includeConfigErrors);
+  const includeExhausted = Boolean(options?.includeExhausted);
 
   const batch: FcmRetryBatchSummary = {
     httpStatus: 200,
@@ -1037,11 +1281,15 @@ export async function dispatchPendingFcmRetries(
     succeeded: 0,
     retryable: 0,
     configErrors: 0,
+    exhausted: 0,
+    exhaustedNotifications: 0,
+    exhaustedDeviceAttempts: 0,
     permanentOnly: 0,
     skipped: 0,
     missingNotifications: 0,
     lookupFailed: false,
     includeConfigErrors,
+    includeExhausted,
   };
 
   let pendingRes: { ok: true; notificationIds: string[] } | { ok: false };
@@ -1051,6 +1299,7 @@ export async function dispatchPendingFcmRetries(
       maxAttempts,
       nowIso,
       includeConfigErrors,
+      includeExhausted,
     });
   } catch {
     pendingRes = { ok: false };
@@ -1097,7 +1346,9 @@ export async function dispatchPendingFcmRetries(
     const summary = await dispatchFcmForOwnerNotification(
       {
         ...deps,
+        maxAttempts,
         allowConfigErrorRetry: includeConfigErrors,
+        allowExhaustedRetry: includeExhausted,
       },
       {
         ...notifRes.notification,
@@ -1110,12 +1361,26 @@ export async function dispatchPendingFcmRetries(
       batch.configErrors += 1;
     } else if (status === 503) {
       batch.retryable += 1;
+    } else if (summary.skippedReason === 'notification_exhausted') {
+      batch.exhausted += 1;
     } else if (summary.outcome === 'permanent_failure') {
       batch.permanentOnly += 1;
     } else if (summary.outcome === 'skipped') {
       batch.skipped += 1;
     } else {
       batch.succeeded += 1;
+    }
+  }
+
+  if (deps.retryStore.countExhausted) {
+    try {
+      const exhaustedCounts = await deps.retryStore.countExhausted({ maxAttempts });
+      if (exhaustedCounts.ok) {
+        batch.exhaustedNotifications = exhaustedCounts.notifications;
+        batch.exhaustedDeviceAttempts = exhaustedCounts.deviceAttempts;
+      }
+    } catch {
+      // Non-blocking visibility metric: never fail an otherwise successful sweep
     }
   }
 

@@ -11,6 +11,7 @@
 1. **مراجعة وتطبيق الـ Migrations بالترتيب:**
    - `supabase/migrations/20261219000500_grant_user_push_devices_service_role.sql`
    - `supabase/migrations/20261219000600_create_fcm_delivery_attempts.sql`
+   - `supabase/migrations/20261219000700_create_fcm_notification_dispatches.sql`
 2. **ضبط أسرار Edge Function في لوحة Supabase (Edge Functions → Secrets):**
    - `FIREBASE_SERVICE_ACCOUNT_JSON`: محتوى ملف Service Account JSON من Firebase Console.
    - `FCM_INTERNAL_WEBHOOK_SECRET`: سر عشوائي عالي الإنتروبيا بطول **32 حرفًا أو أكثر** (الحد الأدنى الإلزامي داخل الدالة هو 16 حرفًا).
@@ -135,6 +136,38 @@
   FROM pg_extension
   WHERE extname IN ('pg_cron', 'pg_net', 'pgmq');
   ```
+
+### اكتشاف الإشعارات التي لم يُنشأ لها أي سجل محاولة (`fcm_notification_dispatches`)
+
+- تضيف الهجرة `20261219000700_create_fcm_notification_dispatches.sql` جدول تتبّع على مستوى الإشعار (`public.fcm_notification_dispatches`) وعلامة زمنية آمنة (`public.fcm_dispatch_state`) **دون أي Trigger جديد على `owner_notifications`**.
+- **حالات الإشعار الواضحة:**
+  - **لا يوجد صف + `created_at >= enabled_since`:** إشعار لم تبدأ معالجته بعد (فشل وصول Webhook أو فشل قاعدة البيانات قبل أول حجز) ← تلتقطه الدالة `list_unprocessed_fcm_notifications` تلقائيًا (بحد نافذة 24 ساعة).
+  - **`processing`:** حجز نشط يمنع التشغيل المزدوج المتزامن بين Webhook وWorkflow (يُستعاد تلقائيًا بعد 60 ثانية عند تعطل العامل).
+  - **`completed`:** اكتملت المعالجة بنجاح (أو انتهت بأعطال رموز دائمة مسجّلة) ← لا يُعاد إرساله.
+  - **`no_enabled_devices`:** تمت المعالجة ولا توجد أجهزة Android مفعّلة ← لا يُعاد فحصه أو إرساله.
+  - **`retryable_failed`:** فشل مؤقت (بما يشمل فشل قراءة الأجهزة أو فشل أول `claim_fcm_delivery_attempt`) ← يُعاد تلقائيًا حتى `8` محاولات.
+  - **`config_error`:** خطأ إعدادات Firebase ← يتوقف عن إعادة المحاولة التلقائية ويُستعاد يدويًا عبر `include_config_errors = true`.
+  - **`exhausted`:** وصل إلى الحد الأقصى (`8` محاولات) ← يتوقف عن التكرار اللانهائي ويظهر عدّاده في مخرجات الـ Workflow (`exhausted_notifications` و`exhausted_device_attempts`).
+- **حماية الإشعارات التاريخية القديمة:** عند تطبيق الهجرة `000700` يُحفظ وقت التفعيل في `public.fcm_dispatch_state (id = 1, enabled_since = now())`، لذلك **لا تُرسل أي إشعارات قديمة تلقائيًا** لمجرد أنه لا توجد لها سجلات محاولات. كما يتوفر متغير بيئة اختياري `FCM_DISPATCH_ENABLED_SINCE` (بصيغة ISO) لدفع الحد الزمني للأمام فقط عند الحاجة.
+
+### مراجعة واستعادة الحالات المستنفدة (`exhausted` / 8 محاولات)
+
+- **استعلام مراجعة (قراءة فقط):**
+  ```sql
+  SELECT notification_id, status, attempt_count, last_attempt_at, last_error_code
+  FROM public.fcm_notification_dispatches
+  WHERE status = 'exhausted'
+  ORDER BY updated_at DESC
+  LIMIT 50;
+
+  SELECT notification_id, status, attempt_count, last_attempt_at, last_error_code
+  FROM public.fcm_delivery_attempts
+  WHERE status IN ('retryable_failed', 'sending')
+    AND attempt_count >= 8
+  ORDER BY updated_at DESC
+  LIMIT 50;
+  ```
+- **الاستعادة الآمنة بعد إصلاح السبب:** شغّل GitHub Actions Workflow يدويًا عبر **Run workflow** مع تفعيل `include_exhausted = true` لمنح الحالات المستنفدة محاولة استعادة واحدة مضبوطة (مع استمرار تخطي كل جهاز حالته `sent` أو `permanent_failed`). إذا فشلت مجددًا تعود فورًا إلى `exhausted` ولا تدخل حلقة لا نهائية.
 
 ### استعادة `config_error` بعد إصلاح إعدادات Firebase
 

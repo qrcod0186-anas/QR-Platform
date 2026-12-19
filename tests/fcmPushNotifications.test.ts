@@ -18,6 +18,8 @@ import {
   isInvalidFcmTokenError,
   type FcmDeliveryAttemptStatus,
   type FcmDeliveryAttemptStore,
+  type FcmNotificationDispatchStatus,
+  type FcmNotificationDispatchStore,
   type FcmNotificationInput,
   type FcmPendingRetryStore,
   type PushDevicesAdminStore,
@@ -736,6 +738,52 @@ test('FCM static checks: Android config, no fake google-services.json, no client
   assert.equal(attemptsMigrationSql.includes('CREATE POLICY'), false);
   assert.equal(attemptsMigrationSql.includes('GRANT ALL'), false);
 
+  // Notification-level dispatch tracking migration static security checks
+  const dispatchMigrationSql = readFileSync(
+    path.join(
+      root,
+      'supabase/migrations/20261219000700_create_fcm_notification_dispatches.sql'
+    ),
+    'utf8'
+  );
+  assert.equal(dispatchMigrationSql.includes("SET search_path = ''"), true);
+  assert.equal(dispatchMigrationSql.includes('SET search_path = public'), false);
+  assert.equal(dispatchMigrationSql.includes('CREATE TRIGGER'), false);
+  assert.equal(dispatchMigrationSql.includes('CREATE POLICY'), false);
+  assert.equal(dispatchMigrationSql.includes('GRANT ALL'), false);
+  assert.equal(
+    dispatchMigrationSql.includes('public.fcm_dispatch_state'),
+    true
+  );
+  assert.equal(
+    dispatchMigrationSql.includes('public.fcm_notification_dispatches'),
+    true
+  );
+  assert.equal(
+    dispatchMigrationSql.includes('public.list_unprocessed_fcm_notifications'),
+    true
+  );
+  assert.equal(
+    dispatchMigrationSql.includes('public.claim_fcm_notification_dispatch'),
+    true
+  );
+  assert.equal(
+    dispatchMigrationSql.includes('public.complete_fcm_notification_dispatch'),
+    true
+  );
+  assert.equal(
+    dispatchMigrationSql.includes('no_enabled_devices') &&
+      dispatchMigrationSql.includes('exhausted'),
+    true
+  );
+  assert.equal(dispatchMigrationSql.includes('ROLLBACK SQL'), true);
+  assert.equal(senderFn.includes('claim_fcm_notification_dispatch'), true);
+  assert.equal(senderFn.includes('complete_fcm_notification_dispatch'), true);
+  assert.equal(senderFn.includes('list_unprocessed_fcm_notifications'), true);
+  assert.equal(senderFn.includes('include_exhausted'), true);
+  assert.equal(senderFn.includes('exhausted_notifications'), true);
+  assert.equal(senderFn.includes('exhausted_device_attempts'), true);
+
   // Scheduled automatic retry workflow static checks
   const retryWorkflow = readFileSync(
     path.join(root, '.github/workflows/fcm-retry.yml'),
@@ -745,6 +793,7 @@ test('FCM static checks: Android config, no fake google-services.json, no client
   assert.equal(retryWorkflow.includes('permissions: {}'), true);
   assert.equal(retryWorkflow.includes('x-qreza-webhook-secret'), true);
   assert.equal(retryWorkflow.includes('include_config_errors'), true);
+  assert.equal(retryWorkflow.includes('include_exhausted'), true);
   assert.equal(retryWorkflow.includes('--max-time 50'), true);
   assert.equal(retryWorkflow.includes('SUPABASE_URL: ${{ secrets.SUPABASE_URL }}'), true);
   assert.equal(
@@ -2537,6 +2586,737 @@ test('FCM automatic retry worker: webhook failure recovery, expired lease, zero 
       privateKey.slice(0, 40),
     ]) {
       assert.equal(allLogs.includes(secret), false);
+    }
+  } finally {
+    console.log = origLog;
+    console.warn = origWarn;
+    console.error = origError;
+    clearFcmAccessTokenCacheForTests();
+  }
+});
+
+interface SimulatedDispatchRow {
+  notification_id: string;
+  status: FcmNotificationDispatchStatus;
+  attempt_count: number;
+  last_attempt_at: string | null;
+  lease_expires_at: string | null;
+  lease_token: string | null;
+  completed_at: string | null;
+  last_error_code: string | null;
+}
+
+function createInMemoryNotificationDispatchStore() {
+  const rows = new Map<string, SimulatedDispatchRow>();
+
+  const store: FcmNotificationDispatchStore = {
+    async claimDispatch({
+      notificationId,
+      leaseSeconds,
+      maxAttempts,
+      nowIso,
+      allowConfigErrorRetry,
+      allowExhaustedRetry,
+    }) {
+      const nowMs = Date.parse(nowIso);
+      const leaseSecs = Math.max(10, Math.min(leaseSeconds, 300));
+      const leaseExpiresAt = new Date(nowMs + leaseSecs * 1000).toISOString();
+      const existing = rows.get(notificationId);
+
+      if (!existing) {
+        const leaseToken = randomUUID();
+        rows.set(notificationId, {
+          notification_id: notificationId,
+          status: 'processing',
+          attempt_count: 1,
+          last_attempt_at: nowIso,
+          lease_expires_at: leaseExpiresAt,
+          lease_token: leaseToken,
+          completed_at: null,
+          last_error_code: null,
+        });
+        return {
+          ok: true,
+          claimed: true,
+          status: 'processing',
+          attemptCount: 1,
+          leaseToken,
+          leaseExpiresAt,
+        };
+      }
+
+      const leaseExpired =
+        existing.status === 'processing' &&
+        existing.lease_expires_at !== null &&
+        Date.parse(existing.lease_expires_at) <= nowMs;
+
+      if (
+        !allowExhaustedRetry &&
+        existing.attempt_count >= maxAttempts &&
+        (existing.status === 'retryable_failed' || leaseExpired)
+      ) {
+        existing.status = 'exhausted';
+        existing.lease_expires_at = null;
+        existing.lease_token = null;
+        existing.last_error_code = existing.last_error_code ?? 'MAX_ATTEMPTS_REACHED';
+        return {
+          ok: true,
+          claimed: false,
+          status: 'exhausted',
+          attemptCount: existing.attempt_count,
+          leaseExpiresAt: null,
+        };
+      }
+
+      const canReclaim =
+        (existing.attempt_count < maxAttempts &&
+          (existing.status === 'retryable_failed' || leaseExpired)) ||
+        (allowConfigErrorRetry === true && existing.status === 'config_error') ||
+        (allowExhaustedRetry === true && existing.status === 'exhausted');
+
+      if (canReclaim) {
+        const leaseToken = randomUUID();
+        existing.status = 'processing';
+        existing.attempt_count += 1;
+        existing.last_attempt_at = nowIso;
+        existing.lease_expires_at = leaseExpiresAt;
+        existing.lease_token = leaseToken;
+        return {
+          ok: true,
+          claimed: true,
+          status: 'processing',
+          attemptCount: existing.attempt_count,
+          leaseToken,
+          leaseExpiresAt,
+        };
+      }
+
+      return {
+        ok: true,
+        claimed: false,
+        status: existing.status,
+        attemptCount: existing.attempt_count,
+        leaseExpiresAt: existing.lease_expires_at,
+      };
+    },
+
+    async completeDispatch({
+      notificationId,
+      leaseToken,
+      status,
+      errorCode,
+      maxAttempts,
+      nowIso,
+    }) {
+      if (errorCode !== null) {
+        assert.match(errorCode, /^[A-Z0-9_:-]{1,64}$/);
+      }
+      const existing = rows.get(notificationId);
+      if (!existing) {
+        return { ok: true, updated: false, status: 'missing' };
+      }
+      if (existing.status !== 'processing' || existing.lease_token !== leaseToken) {
+        return { ok: true, updated: false, status: existing.status };
+      }
+
+      const nextStatus: FcmNotificationDispatchStatus =
+        status === 'retryable_failed' && existing.attempt_count >= maxAttempts
+          ? 'exhausted'
+          : status;
+
+      existing.status = nextStatus;
+      if (nextStatus === 'completed' || nextStatus === 'no_enabled_devices') {
+        existing.completed_at = existing.completed_at ?? nowIso;
+        existing.last_error_code = null;
+      } else {
+        existing.last_error_code =
+          nextStatus === 'exhausted'
+            ? (errorCode ?? 'MAX_ATTEMPTS_REACHED')
+            : errorCode;
+      }
+      existing.lease_expires_at = null;
+      existing.lease_token = null;
+      return {
+        ok: true,
+        updated: true,
+        status: nextStatus,
+        attemptCount: existing.attempt_count,
+      };
+    },
+  };
+
+  return { store, rows };
+}
+
+function createFullRetryStore(params: {
+  enabledSinceIso: string;
+  ownerNotifications: Map<string, FcmNotificationInput & { createdAt: string }>;
+  dispatchRows: Map<string, SimulatedDispatchRow>;
+  attemptRows: Map<string, SimulatedAttemptRow>;
+}): FcmPendingRetryStore {
+  return {
+    async listPendingNotificationIds({
+      limit,
+      maxAttempts,
+      nowIso,
+      includeConfigErrors,
+      includeExhausted,
+    }) {
+      const nowMs = Date.parse(nowIso);
+      const lookbackMs = 24 * 60 * 60 * 1000;
+      const cutoffMs = Math.max(Date.parse(params.enabledSinceIso), nowMs - lookbackMs);
+      const ids = new Set<string>();
+
+      for (const row of params.dispatchRows.values()) {
+        const isExpired =
+          row.status === 'processing' &&
+          row.attempt_count < maxAttempts &&
+          row.lease_expires_at !== null &&
+          Date.parse(row.lease_expires_at) <= nowMs;
+        const isRetryable =
+          row.status === 'retryable_failed' && row.attempt_count < maxAttempts;
+        const isConfig = includeConfigErrors && row.status === 'config_error';
+        const isExhausted = includeExhausted && row.status === 'exhausted';
+        if (isExpired || isRetryable || isConfig || isExhausted) {
+          ids.add(row.notification_id);
+        }
+      }
+
+      for (const row of params.attemptRows.values()) {
+        const isExpired =
+          row.status === 'sending' &&
+          row.attempt_count < maxAttempts &&
+          row.lease_expires_at !== null &&
+          Date.parse(row.lease_expires_at) <= nowMs;
+        const isRetryable =
+          row.status === 'retryable_failed' && row.attempt_count < maxAttempts;
+        const isConfig = includeConfigErrors && row.status === 'config_error';
+        const isExhausted =
+          includeExhausted &&
+          row.attempt_count >= maxAttempts &&
+          (row.status === 'retryable_failed' ||
+            (row.status === 'sending' &&
+              row.lease_expires_at !== null &&
+              Date.parse(row.lease_expires_at) <= nowMs));
+        if (isExpired || isRetryable || isConfig || isExhausted) {
+          ids.add(row.notification_id);
+        }
+      }
+
+      for (const [id, notif] of params.ownerNotifications.entries()) {
+        const createdMs = Date.parse(notif.createdAt);
+        const hasDispatch = params.dispatchRows.has(id);
+        const hasAttempt = Array.from(params.attemptRows.values()).some(
+          (a) => a.notification_id === id
+        );
+        if (createdMs >= cutoffMs && createdMs <= nowMs && !hasDispatch && !hasAttempt) {
+          ids.add(id);
+        }
+      }
+
+      return { ok: true, notificationIds: Array.from(ids).slice(0, limit) };
+    },
+
+    async countExhausted({ maxAttempts }) {
+      const notifications = Array.from(params.dispatchRows.values()).filter(
+        (r) => r.status === 'exhausted'
+      ).length;
+      const deviceAttempts = Array.from(params.attemptRows.values()).filter(
+        (r) =>
+          (r.status === 'retryable_failed' || r.status === 'sending') &&
+          r.attempt_count >= maxAttempts
+      ).length;
+      return { ok: true, notifications, deviceAttempts };
+    },
+
+    async getNotificationById(notificationId) {
+      const row = params.ownerNotifications.get(notificationId);
+      return { ok: true, notification: row ?? null };
+    },
+  };
+}
+
+test('FCM gap closure: pre-claim DB failure recovery, unprocessed cutoff, no-device terminal state, webhook/workflow concurrency, dispatch claim DB failure, exhausted lifecycle, and zero secret leakage', async () => {
+  clearFcmAccessTokenCacheForTests();
+  const { json: serviceAccountJson, privateKey } = createFakeTestServiceAccountJson();
+  const ownerId = '11111111-1111-4111-8111-111111111111';
+  const enabledSinceIso = '2026-12-19T09:00:00.000Z';
+  const loggedLines: string[] = [];
+  const origLog = console.log;
+  const origWarn = console.warn;
+  const origError = console.error;
+  console.log = (...args: unknown[]) => loggedLines.push(args.join(' '));
+  console.warn = (...args: unknown[]) => loggedLines.push(args.join(' '));
+  console.error = (...args: unknown[]) => loggedLines.push(args.join(' '));
+
+  try {
+    // 1. Pre-claim failure BEFORE creating any fcm_delivery_attempts row -> recovered by Workflow
+    {
+      const notifId = '11111111-aaaa-4aaa-8aaa-111111111111';
+      const { store: dispatchStore, rows: dispatchRows } =
+        createInMemoryNotificationDispatchStore();
+      const { store: attemptStore, rows: attemptRows } = createInMemoryAttemptStore();
+      const ownerNotifications = new Map([
+        [notifId, { ownerUserId: ownerId, notificationId: notifId, createdAt: '2026-12-19T09:05:00.000Z' }],
+      ]);
+      const retryStore = createFullRetryStore({
+        enabledSinceIso,
+        ownerNotifications,
+        dispatchRows,
+        attemptRows,
+      });
+
+      let failFirstClaim = true;
+      const flakyAttemptStore: FcmDeliveryAttemptStore = {
+        async claimAttempt(args) {
+          if (failFirstClaim) {
+            return { ok: false, errorCode: 'CLAIM_RPC_FAILED' };
+          }
+          return attemptStore.claimAttempt(args);
+        },
+        completeAttempt: attemptStore.completeAttempt,
+      };
+
+      const sends: Record<string, number> = {};
+      const deviceStore: PushDevicesAdminStore = {
+        async listEnabledAndroidTokens() {
+          return { ok: true, tokens: ['tok-preclaim-secret'] };
+        },
+        async disableToken() {
+          return true;
+        },
+      };
+      const fakeFetch: typeof fetch = async (input, init) => {
+        if (String(input) === 'https://oauth2.googleapis.com/token') {
+          return new Response(
+            JSON.stringify({ access_token: 'oauth-gap-secret', expires_in: 3600 }),
+            { status: 200 }
+          );
+        }
+        const tok = (JSON.parse(String(init?.body ?? '{}')) as { message: { token: string } })
+          .message.token;
+        sends[tok] = (sends[tok] ?? 0) + 1;
+        return new Response(JSON.stringify({ name: 'msg-recovered' }), { status: 200 });
+      };
+
+      // First Webhook run fails inside claim_fcm_delivery_attempt -> 0 rows in fcm_delivery_attempts!
+      const firstRun = await dispatchFcmForOwnerNotification(
+        {
+          store: deviceStore,
+          notificationDispatchStore: dispatchStore,
+          attemptStore: flakyAttemptStore,
+          getServiceAccountJson: () => serviceAccountJson,
+          fetchImpl: fakeFetch,
+          now: () => new Date('2026-12-19T09:05:05.000Z'),
+        },
+        { ownerUserId: ownerId, notificationId: notifId }
+      );
+      assert.equal(getFcmDispatchHttpStatus(firstRun), 503);
+      assert.equal(attemptRows.size, 0, 'no device attempt row was created');
+      assert.equal(dispatchRows.get(notifId)?.status, 'retryable_failed');
+      assert.equal(sends['tok-preclaim-secret'] ?? 0, 0);
+
+      // Workflow recovers the notification even though fcm_delivery_attempts was empty!
+      failFirstClaim = false;
+      const recovery = await dispatchPendingFcmRetries({
+        store: deviceStore,
+        notificationDispatchStore: dispatchStore,
+        attemptStore: flakyAttemptStore,
+        retryStore,
+        getServiceAccountJson: () => serviceAccountJson,
+        fetchImpl: fakeFetch,
+        now: () => new Date('2026-12-19T09:10:00.000Z'),
+      });
+      assert.equal(recovery.httpStatus, 200);
+      assert.equal(recovery.succeeded, 1);
+      assert.equal(sends['tok-preclaim-secret'], 1);
+      assert.equal(dispatchRows.get(notifId)?.status, 'completed');
+
+      // Re-running Workflow never duplicates or re-queries completed notification
+      const nextSweep = await dispatchPendingFcmRetries({
+        store: deviceStore,
+        notificationDispatchStore: dispatchStore,
+        attemptStore: flakyAttemptStore,
+        retryStore,
+        getServiceAccountJson: () => serviceAccountJson,
+        fetchImpl: fakeFetch,
+        now: () => new Date('2026-12-19T09:15:00.000Z'),
+      });
+      assert.equal(nextSweep.scanned, 0);
+      assert.equal(sends['tok-preclaim-secret'], 1);
+    }
+
+    // 2. DB failure DURING claimDispatch (no row created anywhere) + historical cutoff exclusion
+    {
+      const oldNotifId = '22222222-aaaa-4aaa-8aaa-222222222222';
+      const newNotifId = '33333333-aaaa-4aaa-8aaa-333333333333';
+      const { store: dispatchStore, rows: dispatchRows } =
+        createInMemoryNotificationDispatchStore();
+      const { store: attemptStore, rows: attemptRows } = createInMemoryAttemptStore();
+      const ownerNotifications = new Map([
+        [oldNotifId, { ownerUserId: ownerId, notificationId: oldNotifId, createdAt: '2026-12-19T08:00:00.000Z' }],
+        [newNotifId, { ownerUserId: ownerId, notificationId: newNotifId, createdAt: '2026-12-19T09:30:00.000Z' }],
+      ]);
+      const retryStore = createFullRetryStore({
+        enabledSinceIso,
+        ownerNotifications,
+        dispatchRows,
+        attemptRows,
+      });
+
+      const sends: Record<string, number> = {};
+      const deviceStore: PushDevicesAdminStore = {
+        async listEnabledAndroidTokens() {
+          return { ok: true, tokens: ['tok-unprocessed-secret'] };
+        },
+        async disableToken() {
+          return true;
+        },
+      };
+      const fakeFetch: typeof fetch = async (input, init) => {
+        if (String(input) === 'https://oauth2.googleapis.com/token') {
+          return new Response(
+            JSON.stringify({ access_token: 'oauth-gap-secret', expires_in: 3600 }),
+            { status: 200 }
+          );
+        }
+        const tok = (JSON.parse(String(init?.body ?? '{}')) as { message: { token: string } })
+          .message.token;
+        sends[tok] = (sends[tok] ?? 0) + 1;
+        return new Response(JSON.stringify({ name: 'msg-ok' }), { status: 200 });
+      };
+
+      // Webhook fails during claim_fcm_notification_dispatch -> must fail closed (503, 0 sends, 0 rows)
+      const failedClaim = await dispatchFcmForOwnerNotification(
+        {
+          store: deviceStore,
+          notificationDispatchStore: {
+            async claimDispatch() {
+              return { ok: false, errorCode: 'DISPATCH_CLAIM_RPC_FAILED' };
+            },
+            completeDispatch: dispatchStore.completeDispatch,
+          },
+          attemptStore,
+          getServiceAccountJson: () => serviceAccountJson,
+          fetchImpl: fakeFetch,
+          now: () => new Date('2026-12-19T09:30:05.000Z'),
+        },
+        { ownerUserId: ownerId, notificationId: newNotifId }
+      );
+      assert.equal(getFcmDispatchHttpStatus(failedClaim), 503);
+      assert.equal(failedClaim.skippedReason, 'notification_dispatch_claim_failed');
+      assert.equal(dispatchRows.size, 0);
+      assert.equal(attemptRows.size, 0);
+      assert.equal(sends['tok-unprocessed-secret'] ?? 0, 0);
+
+      // Once DB recovers, Workflow discovers ONLY newNotifId (>= enabledSince) and NEVER sends oldNotifId!
+      const sweep = await dispatchPendingFcmRetries({
+        store: deviceStore,
+        notificationDispatchStore: dispatchStore,
+        attemptStore,
+        retryStore,
+        getServiceAccountJson: () => serviceAccountJson,
+        fetchImpl: fakeFetch,
+        now: () => new Date('2026-12-19T09:35:00.000Z'),
+      });
+      assert.equal(sweep.scanned, 1);
+      assert.equal(sweep.succeeded, 1);
+      assert.equal(dispatchRows.has(oldNotifId), false);
+      assert.equal(dispatchRows.get(newNotifId)?.status, 'completed');
+      assert.equal(sends['tok-unprocessed-secret'], 1);
+    }
+
+    // 3. Notification with 0 enabled devices -> marked 'no_enabled_devices' and never retried/re-queried
+    {
+      const noDevId = '44444444-aaaa-4aaa-8aaa-444444444444';
+      const { store: dispatchStore, rows: dispatchRows } =
+        createInMemoryNotificationDispatchStore();
+      const { store: attemptStore, rows: attemptRows } = createInMemoryAttemptStore();
+      const ownerNotifications = new Map([
+        [noDevId, { ownerUserId: ownerId, notificationId: noDevId, createdAt: '2026-12-19T10:00:00.000Z' }],
+      ]);
+      const retryStore = createFullRetryStore({
+        enabledSinceIso,
+        ownerNotifications,
+        dispatchRows,
+        attemptRows,
+      });
+
+      let deviceLookupCalls = 0;
+      const emptyDeviceStore: PushDevicesAdminStore = {
+        async listEnabledAndroidTokens() {
+          deviceLookupCalls += 1;
+          return { ok: true, tokens: [] };
+        },
+        async disableToken() {
+          return true;
+        },
+      };
+
+      const first = await dispatchFcmForOwnerNotification(
+        {
+          store: emptyDeviceStore,
+          notificationDispatchStore: dispatchStore,
+          attemptStore,
+          getServiceAccountJson: () => serviceAccountJson,
+          now: () => new Date('2026-12-19T10:00:05.000Z'),
+        },
+        { ownerUserId: ownerId, notificationId: noDevId }
+      );
+      assert.equal(getFcmDispatchHttpStatus(first), 200);
+      assert.equal(first.skippedReason, 'no_enabled_devices');
+      assert.equal(dispatchRows.get(noDevId)?.status, 'no_enabled_devices');
+      assert.equal(deviceLookupCalls, 1);
+
+      // Workflow sweep does NOT pick it up as unprocessed
+      const sweep = await dispatchPendingFcmRetries({
+        store: emptyDeviceStore,
+        notificationDispatchStore: dispatchStore,
+        attemptStore,
+        retryStore,
+        getServiceAccountJson: () => serviceAccountJson,
+        now: () => new Date('2026-12-19T10:05:00.000Z'),
+      });
+      assert.equal(sweep.scanned, 0);
+      assert.equal(deviceLookupCalls, 1);
+
+      // Duplicate Webhook does NOT even re-query devices
+      const dup = await dispatchFcmForOwnerNotification(
+        {
+          store: emptyDeviceStore,
+          notificationDispatchStore: dispatchStore,
+          attemptStore,
+          getServiceAccountJson: () => serviceAccountJson,
+          now: () => new Date('2026-12-19T10:06:00.000Z'),
+        },
+        { ownerUserId: ownerId, notificationId: noDevId }
+      );
+      assert.equal(dup.skippedReason, 'notification_no_enabled_devices');
+      assert.equal(deviceLookupCalls, 1);
+    }
+
+    // 4. Concurrent Webhook + Workflow on the same unprocessed notification -> strictly 1 run & 1 send
+    {
+      const raceId = '55555555-aaaa-4aaa-8aaa-555555555555';
+      const { store: dispatchStore, rows: dispatchRows } =
+        createInMemoryNotificationDispatchStore();
+      const { store: attemptStore, rows: attemptRows } = createInMemoryAttemptStore();
+      const ownerNotifications = new Map([
+        [raceId, { ownerUserId: ownerId, notificationId: raceId, createdAt: '2026-12-19T11:00:00.000Z' }],
+      ]);
+      const retryStore = createFullRetryStore({
+        enabledSinceIso,
+        ownerNotifications,
+        dispatchRows,
+        attemptRows,
+      });
+
+      let sendCount = 0;
+      let releaseSend!: () => void;
+      const sendGate = new Promise<void>((resolve) => {
+        releaseSend = resolve;
+      });
+      let sendStarted!: () => void;
+      const sendStartedPromise = new Promise<void>((resolve) => {
+        sendStarted = resolve;
+      });
+      const deviceStore: PushDevicesAdminStore = {
+        async listEnabledAndroidTokens() {
+          return { ok: true, tokens: ['tok-race-dispatch'] };
+        },
+        async disableToken() {
+          return true;
+        },
+      };
+      const fakeFetch: typeof fetch = async (input) => {
+        if (String(input) === 'https://oauth2.googleapis.com/token') {
+          return new Response(
+            JSON.stringify({ access_token: 'oauth-gap-secret', expires_in: 3600 }),
+            { status: 200 }
+          );
+        }
+        sendCount += 1;
+        sendStarted();
+        await sendGate;
+        return new Response(JSON.stringify({ name: 'msg-once' }), { status: 200 });
+      };
+
+      const webhookPromise = dispatchFcmForOwnerNotification(
+        {
+          store: deviceStore,
+          notificationDispatchStore: dispatchStore,
+          attemptStore,
+          getServiceAccountJson: () => serviceAccountJson,
+          fetchImpl: fakeFetch,
+          now: () => new Date('2026-12-19T11:00:05.000Z'),
+        },
+        { ownerUserId: ownerId, notificationId: raceId }
+      );
+      await sendStartedPromise;
+
+      const workflowResult = await dispatchPendingFcmRetries({
+        store: deviceStore,
+        notificationDispatchStore: dispatchStore,
+        attemptStore,
+        retryStore,
+        getServiceAccountJson: () => serviceAccountJson,
+        fetchImpl: fakeFetch,
+        now: () => new Date('2026-12-19T11:00:06.000Z'),
+      });
+      // Unprocessed scan skips it because dispatch row 'processing' exists
+      assert.equal(workflowResult.scanned, 0);
+      assert.equal(sendCount, 1);
+
+      // Direct concurrent webhook call sees 'notification_in_flight' (503) and does NOT send
+      const secondWebhook = await dispatchFcmForOwnerNotification(
+        {
+          store: deviceStore,
+          notificationDispatchStore: dispatchStore,
+          attemptStore,
+          getServiceAccountJson: () => serviceAccountJson,
+          fetchImpl: fakeFetch,
+          now: () => new Date('2026-12-19T11:00:07.000Z'),
+        },
+        { ownerUserId: ownerId, notificationId: raceId }
+      );
+      assert.equal(secondWebhook.skippedReason, 'notification_in_flight');
+      assert.equal(getFcmDispatchHttpStatus(secondWebhook), 503);
+      assert.equal(sendCount, 1);
+
+      releaseSend();
+      const firstWebhook = await webhookPromise;
+      assert.equal(getFcmDispatchHttpStatus(firstWebhook), 200);
+      assert.equal(dispatchRows.get(raceId)?.status, 'completed');
+      assert.equal(sendCount, 1);
+    }
+
+    // 5. Exhausted retries (8 attempts): stops infinite retries, reports visibility counts,
+    //    and supports controlled manual recovery (includeExhausted=true) without resending 'sent' devices
+    {
+      const exhaustId = '66666666-aaaa-4aaa-8aaa-666666666666';
+      const { store: dispatchStore, rows: dispatchRows } =
+        createInMemoryNotificationDispatchStore();
+      const { store: attemptStore, rows: attemptRows } = createInMemoryAttemptStore();
+      const ownerNotifications = new Map([
+        [exhaustId, { ownerUserId: ownerId, notificationId: exhaustId, createdAt: '2026-12-19T12:00:00.000Z' }],
+      ]);
+      const retryStore = createFullRetryStore({
+        enabledSinceIso,
+        ownerNotifications,
+        dispatchRows,
+        attemptRows,
+      });
+
+      let failDeviceB = true;
+      const sends: Record<string, number> = {};
+      const deviceStore: PushDevicesAdminStore = {
+        async listEnabledAndroidTokens() {
+          return { ok: true, tokens: ['tok-exh-a', 'tok-exh-b'] };
+        },
+        async disableToken() {
+          return true;
+        },
+      };
+      const fakeFetch: typeof fetch = async (input, init) => {
+        if (String(input) === 'https://oauth2.googleapis.com/token') {
+          return new Response(
+            JSON.stringify({ access_token: 'oauth-gap-secret', expires_in: 3600 }),
+            { status: 200 }
+          );
+        }
+        const tok = (JSON.parse(String(init?.body ?? '{}')) as { message: { token: string } })
+          .message.token;
+        sends[tok] = (sends[tok] ?? 0) + 1;
+        if (tok === 'tok-exh-b' && failDeviceB) {
+          return new Response(JSON.stringify({ error: { status: 'UNAVAILABLE' } }), {
+            status: 503,
+          });
+        }
+        return new Response(JSON.stringify({ name: 'msg-ok' }), { status: 200 });
+      };
+
+      // Run 8 failing attempts
+      for (let i = 0; i < 8; i += 1) {
+        await dispatchFcmForOwnerNotification(
+          {
+            store: deviceStore,
+            notificationDispatchStore: dispatchStore,
+            attemptStore,
+            maxAttempts: 8,
+            getServiceAccountJson: () => serviceAccountJson,
+            fetchImpl: fakeFetch,
+            now: () => new Date(Date.parse('2026-12-19T12:00:00.000Z') + i * 60_000),
+          },
+          { ownerUserId: ownerId, notificationId: exhaustId }
+        );
+      }
+
+      assert.equal(dispatchRows.get(exhaustId)?.status, 'exhausted');
+      assert.equal(dispatchRows.get(exhaustId)?.attempt_count, 8);
+      assert.equal(sends['tok-exh-a'], 1, 'device A sent only once across all 8 attempts');
+      assert.equal(sends['tok-exh-b'], 8);
+
+      // Automatic sweep stops retrying it AND surfaces exact exhausted counts
+      const autoSweep = await dispatchPendingFcmRetries(
+        {
+          store: deviceStore,
+          notificationDispatchStore: dispatchStore,
+          attemptStore,
+          retryStore,
+          maxAttempts: 8,
+          getServiceAccountJson: () => serviceAccountJson,
+          fetchImpl: fakeFetch,
+          now: () => new Date('2026-12-19T12:15:00.000Z'),
+        },
+        { includeExhausted: false }
+      );
+      assert.equal(autoSweep.scanned, 0);
+      assert.equal(autoSweep.exhaustedNotifications, 1);
+      assert.equal(autoSweep.exhaustedDeviceAttempts, 1);
+      assert.equal(sends['tok-exh-b'], 8);
+
+      // After fixing root cause, manual recovery (includeExhausted=true) recovers ONLY device B
+      failDeviceB = false;
+      const manualRecovery = await dispatchPendingFcmRetries(
+        {
+          store: deviceStore,
+          notificationDispatchStore: dispatchStore,
+          attemptStore,
+          retryStore,
+          maxAttempts: 8,
+          getServiceAccountJson: () => serviceAccountJson,
+          fetchImpl: fakeFetch,
+          now: () => new Date('2026-12-19T12:20:00.000Z'),
+        },
+        { includeExhausted: true }
+      );
+      assert.equal(manualRecovery.httpStatus, 200);
+      assert.equal(manualRecovery.succeeded, 1);
+      assert.equal(manualRecovery.exhaustedNotifications, 0);
+      assert.equal(manualRecovery.exhaustedDeviceAttempts, 0);
+      assert.equal(dispatchRows.get(exhaustId)?.status, 'completed');
+      assert.equal(sends['tok-exh-a'], 1, 'device A must NEVER be resent during manual recovery');
+      assert.equal(sends['tok-exh-b'], 9);
+
+      // Verify zero secret leakage in summary/rows/logs
+      const combined = JSON.stringify({
+        autoSweep,
+        manualRecovery,
+        dispatchRows: Array.from(dispatchRows.values()),
+        attemptRows: Array.from(attemptRows.values()),
+      });
+      for (const secret of [
+        'tok-preclaim-secret',
+        'tok-unprocessed-secret',
+        'tok-race-dispatch',
+        'tok-exh-a',
+        'tok-exh-b',
+        'oauth-gap-secret',
+        privateKey.slice(0, 40),
+      ]) {
+        assert.equal(combined.includes(secret), false);
+        assert.equal(loggedLines.join('\n').includes(secret), false);
+      }
     }
   } finally {
     console.log = origLog;
