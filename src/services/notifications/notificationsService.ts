@@ -227,6 +227,124 @@ export async function executeFetchOwnerNotifications(
   }
 }
 
+export interface DeleteNotificationsClientLike {
+  auth: {
+    getUser: () => Promise<{
+      data: { user: { id: string } | null };
+      error: { message: string } | null;
+    }>;
+  };
+  from: (table: string) => {
+    delete: (options?: { count?: 'exact' | 'planned' | 'estimated' }) => {
+      eq: (
+        column: string,
+        value: string
+      ) => PromiseLike<{
+        data?: unknown[] | null;
+        count?: number | null;
+        error: { code?: string; message?: string } | null;
+      }>;
+    };
+  };
+}
+
+export async function executeDeleteAllOwnerNotifications(
+  client: DeleteNotificationsClientLike | null
+): Promise<ServiceResult<{ deletedCount: number | null }>> {
+  if (!client) {
+    return {
+      ok: false,
+      errorCode: 'ENV_NOT_CONFIGURED',
+      message:
+        supabaseConfigStatus.message ??
+        'إعدادات الاتصال بقاعدة بيانات Supabase غير مكتملة.',
+    };
+  }
+
+  try {
+    const { data: userData, error: userError } = await client.auth.getUser();
+    if (userError || !userData.user) {
+      return {
+        ok: false,
+        errorCode: 'UNAUTHENTICATED',
+        message: 'يجب تسجيل الدخول لحذف الإشعارات.',
+      };
+    }
+
+    const currentUserId = userData.user.id?.trim();
+    if (!currentUserId) {
+      return {
+        ok: false,
+        errorCode: 'UNAUTHENTICATED',
+        message: 'يجب تسجيل الدخول لحذف الإشعارات.',
+      };
+    }
+
+    const { error, count } = await client
+      .from('owner_notifications')
+      .delete({ count: 'exact' })
+      .eq('owner_user_id', currentUserId);
+
+    if (error) {
+      const msg = error.message ?? '';
+      const code = (error.code ?? '').toUpperCase();
+
+      if (isNetworkMessage(msg)) {
+        return {
+          ok: false,
+          errorCode: 'NETWORK_ERROR',
+          message: 'تعذر الاتصال بالخادم لحذف الإشعارات. تحقق من الإنترنت وحاول مرة أخرى.',
+        };
+      }
+      if (isMissingTableOrColumn(code, msg)) {
+        return {
+          ok: false,
+          errorCode: 'MIGRATION_REQUIRED',
+          message: 'تعذر العثور على جدول أو حقول الإشعارات في قاعدة البيانات.',
+        };
+      }
+      if (
+        code === '42501' ||
+        msg.toLowerCase().includes('permission') ||
+        msg.toLowerCase().includes('row-level security')
+      ) {
+        return {
+          ok: false,
+          errorCode: 'RPC_ACCESS_DENIED',
+          message: 'ليست لديك صلاحية حذف الإشعارات من قاعدة البيانات. يرجى المحاولة لاحقًا.',
+        };
+      }
+
+      return {
+        ok: false,
+        errorCode: 'RPC_ERROR',
+        message: 'تعذر حذف جميع الإشعارات حاليًا. يرجى المحاولة مرة أخرى.',
+      };
+    }
+
+    const deletedCount =
+      typeof count === 'number' && Number.isFinite(count) ? count : null;
+
+    return {
+      ok: true,
+      data: { deletedCount },
+      message:
+        deletedCount === 0
+          ? 'لا توجد إشعارات لحذفها.'
+          : 'تم حذف جميع الإشعارات بنجاح.',
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    return {
+      ok: false,
+      errorCode: isNetworkMessage(msg) ? 'NETWORK_ERROR' : 'UNKNOWN',
+      message: isNetworkMessage(msg)
+        ? 'تعذر الاتصال بالخادم لحذف الإشعارات. تحقق من الإنترنت وحاول مرة أخرى.'
+        : 'حدث خطأ غير متوقع أثناء حذف الإشعارات.',
+    };
+  }
+}
+
 function mapWriteError(codeRaw?: string, msgRaw?: string): { errorCode: ServiceErrorCode; message: string } {
   if (isMissingTableOrColumn(codeRaw, msgRaw)) {
     return {
@@ -350,5 +468,11 @@ export const notificationsService = {
         message: 'تعذر الاتصال بالخادم لتحديث الإشعارات.',
       };
     }
+  },
+
+  async deleteAllNotifications(): Promise<ServiceResult<{ deletedCount: number | null }>> {
+    return executeDeleteAllOwnerNotifications(
+      supabase as unknown as DeleteNotificationsClientLike | null
+    );
   },
 };

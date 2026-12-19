@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Bell, CheckCheck, CreditCard, RefreshCw, ShieldAlert } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { Bell, CheckCheck, CreditCard, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
 import { AlertBanner } from '../../components/ui/AlertBanner';
 import { Button } from '../../components/ui/Button';
 import { ModalSheet } from '../../components/ui/ModalSheet';
@@ -16,9 +16,11 @@ interface NotificationsPageProps {
   viewState: AsyncViewState;
   errorMessage: string | null;
   migrationRequired: boolean;
+  isDeletingAll?: boolean;
   onReload: () => Promise<void>;
   onMarkAsRead: (notificationId: string) => Promise<{ ok: boolean; message: string }>;
   onMarkAllAsRead: () => Promise<{ ok: boolean; message: string }>;
+  onDeleteAll: () => Promise<{ ok: boolean; message: string }>;
   onOpenCardDetails?: (cardId: string) => void;
 }
 
@@ -37,15 +39,23 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
   viewState,
   errorMessage,
   migrationRequired,
+  isDeletingAll = false,
   onReload,
   onMarkAsRead,
   onMarkAllAsRead,
+  onDeleteAll,
   onOpenCardDetails,
 }) => {
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
   const [selectedNotification, setSelectedNotification] = useState<OwnerNotification | null>(null);
   const [isMarkingAll, setIsMarkingAll] = useState(false);
+  const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
+  const [isConfirmingDelete, setIsConfirmingDelete] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const deleteInFlightRef = useRef(false);
+
+  const isDeleteBusy = isDeletingAll || isConfirmingDelete;
 
   const visibleItems = useMemo(() => {
     if (filter === 'unread') {
@@ -66,7 +76,7 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
   };
 
   const handleMarkAll = async () => {
-    if (isMarkingAll || unreadCount === 0) return;
+    if (isMarkingAll || isDeleteBusy || unreadCount === 0) return;
     setIsMarkingAll(true);
     setActionError(null);
     try {
@@ -76,6 +86,48 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
       }
     } finally {
       setIsMarkingAll(false);
+    }
+  };
+
+  const handleOpenDeleteConfirm = () => {
+    if (notifications.length === 0 || isDeleteBusy) return;
+    setDeleteError(null);
+    setActionError(null);
+    setIsDeleteConfirmOpen(true);
+  };
+
+  const handleCloseDeleteConfirm = () => {
+    if (deleteInFlightRef.current || isDeleteBusy) return;
+    setIsDeleteConfirmOpen(false);
+    setDeleteError(null);
+  };
+
+  const handleConfirmDeleteAll = async () => {
+    if (deleteInFlightRef.current || isDeleteBusy) return;
+
+    deleteInFlightRef.current = true;
+    setIsConfirmingDelete(true);
+    setDeleteError(null);
+
+    try {
+      const res = await onDeleteAll();
+      if (!res.ok) {
+        setDeleteError(
+          res.message || 'تعذر حذف جميع الإشعارات حاليًا. يرجى المحاولة مرة أخرى.'
+        );
+        return;
+      }
+
+      setSelectedNotification(null);
+      setActionError(null);
+      setDeleteError(null);
+      setFilter('all');
+      setIsDeleteConfirmOpen(false);
+    } catch {
+      setDeleteError('تعذر الاتصال بالخادم لحذف الإشعارات. يرجى المحاولة مرة أخرى.');
+    } finally {
+      deleteInFlightRef.current = false;
+      setIsConfirmingDelete(false);
     }
   };
 
@@ -97,14 +149,26 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
               variant="secondary"
               onClick={() => void handleMarkAll()}
               isLoading={isMarkingAll}
+              disabled={isDeleteBusy}
               leadingIcon={<CheckCheck className="h-4 w-4" aria-hidden="true" />}
             >
               تحديد الكل كمقروء
             </Button>
           )}
+          {viewState !== 'loading' && notifications.length > 0 && (
+            <Button
+              variant="danger"
+              onClick={handleOpenDeleteConfirm}
+              disabled={isDeleteBusy}
+              leadingIcon={<Trash2 className="h-4 w-4" aria-hidden="true" />}
+            >
+              حذف جميع الإشعارات
+            </Button>
+          )}
           <Button
             variant="outline"
             onClick={() => void onReload()}
+            disabled={isDeleteBusy}
             leadingIcon={<RefreshCw className="h-4 w-4" aria-hidden="true" />}
           >
             تحديث
@@ -297,6 +361,47 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
             </p>
           </div>
         )}
+      </ModalSheet>
+
+      <ModalSheet
+        isOpen={isDeleteConfirmOpen}
+        onClose={handleCloseDeleteConfirm}
+        title="تأكيد حذف جميع الإشعارات"
+        footer={
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+            <Button
+              variant="outline"
+              onClick={handleCloseDeleteConfirm}
+              disabled={isDeleteBusy}
+            >
+              إلغاء
+            </Button>
+            <Button
+              variant="danger"
+              onClick={() => void handleConfirmDeleteAll()}
+              isLoading={isDeleteBusy}
+              disabled={isDeleteBusy}
+              leadingIcon={<Trash2 className="h-4 w-4" aria-hidden="true" />}
+            >
+              نعم، احذف جميع الإشعارات
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          <AlertBanner
+            variant="warning"
+            title="تنبيه: إجراء نهائي لا يمكن التراجع عنه"
+            message="سيتم حذف جميع الإشعارات المرتبطة بحسابك نهائيًا، بما يشمل الإشعارات المقروءة وغير المقروءة."
+          />
+          {deleteError && (
+            <AlertBanner
+              variant="error"
+              title="تعذر حذف الإشعارات"
+              message={deleteError}
+            />
+          )}
+        </div>
       </ModalSheet>
     </div>
   );

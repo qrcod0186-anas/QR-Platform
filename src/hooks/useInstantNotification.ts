@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  clearAllInstantNotifications,
   createInstantNotificationState,
   dismissActiveInstantNotification,
   ingestForegroundPushNotification,
@@ -207,6 +208,33 @@ export function useInstantNotification({
     }
   }, [queueState.activeNotification, onMarkAsRead, onOpenCardDetails, onNavigateApp]);
 
+  const clearAllNotifications = useCallback(
+    (deletedNotifications?: OwnerNotification[]) => {
+      pendingCardNavRef.current = null;
+      actionInFlightRef.current = false;
+      setIsSubmitting(false);
+      setActionError(null);
+
+      const currentItems = notificationsRef.current;
+      const providedItems = deletedNotifications ?? [];
+      const deletedIds = Array.from(
+        new Set([
+          ...currentItems.map((item) => item.id),
+          ...providedItems.map((item) => item.id),
+        ])
+      );
+      const deletedCreatedAts = [
+        ...currentItems.map((item) => item.createdAt),
+        ...providedItems.map((item) => item.createdAt),
+      ];
+
+      setQueueState((prev) =>
+        clearAllInstantNotifications(prev, { deletedIds, deletedCreatedAts })
+      );
+    },
+    []
+  );
+
   return {
     activeNotification: queueState.activeNotification,
     queuedCount: queueState.pendingQueue.length,
@@ -218,5 +246,6 @@ export function useInstantNotification({
     acknowledgeNotification,
     openNotificationCard,
     dismissNotification,
+    clearAllNotifications,
   };
 }

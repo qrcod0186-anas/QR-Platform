@@ -66,9 +66,11 @@ export const AppRouter: React.FC = () => {
   const instantHandlersRef = useRef<{
     onLoaded: (list: OwnerNotification[]) => void;
     onRealtime: (payload: OwnerNotificationRealtimePayload) => void;
+    onAllDeleted: (deletedSnapshot: OwnerNotification[]) => void;
   }>({
     onLoaded: () => {},
     onRealtime: () => {},
+    onAllDeleted: () => {},
   });
 
   const handleNotificationsLoadedBridge = useCallback((list: OwnerNotification[]) => {
@@ -82,19 +84,29 @@ export const AppRouter: React.FC = () => {
     []
   );
 
+  const handleAllNotificationsDeletedBridge = useCallback(
+    (deletedSnapshot: OwnerNotification[]) => {
+      instantHandlersRef.current.onAllDeleted(deletedSnapshot);
+    },
+    []
+  );
+
   const {
     notifications,
     unreadCount: unreadNotificationsCount,
     viewState: notificationsViewState,
     errorMessage: notificationsErrorMessage,
     migrationRequired: notificationsMigrationRequired,
+    isDeletingAll: isDeletingAllNotifications,
     reloadNotifications,
     silentReloadNotifications,
     markAsRead,
     markAllAsRead,
+    deleteAllNotifications,
   } = useNotifications(authMode, user?.id, {
     onNotificationsLoaded: handleNotificationsLoadedBridge,
     onRealtimePayload: handleRealtimePayloadBridge,
+    onAllNotificationsDeleted: handleAllNotificationsDeletedBridge,
   });
 
   const { currentRoute, selectedCardId, navigate, openCardDetails, goBack } =
@@ -114,6 +126,7 @@ export const AppRouter: React.FC = () => {
   instantHandlersRef.current = {
     onLoaded: instantNotification.handleNotificationsLoaded,
     onRealtime: instantNotification.handleRealtimePayload,
+    onAllDeleted: instantNotification.clearAllNotifications,
   };
 
   usePushNotifications({
@@ -335,9 +348,11 @@ export const AppRouter: React.FC = () => {
           viewState={notificationsViewState}
           errorMessage={notificationsErrorMessage}
           migrationRequired={notificationsMigrationRequired}
+          isDeletingAll={isDeletingAllNotifications}
           onReload={reloadNotifications}
           onMarkAsRead={markAsRead}
           onMarkAllAsRead={markAllAsRead}
+          onDeleteAll={deleteAllNotifications}
           onOpenCardDetails={openCardDetails}
         />
       )}

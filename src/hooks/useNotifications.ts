@@ -141,6 +141,7 @@ export function applyRealtimePayloadToNotificationList(
 export interface UseNotificationsOptions {
   onNotificationsLoaded?: (list: OwnerNotification[]) => void;
   onRealtimePayload?: (payload: OwnerNotificationRealtimePayload) => void;
+  onAllNotificationsDeleted?: (deletedSnapshot: OwnerNotification[]) => void;
 }
 
 export function useNotifications(
@@ -154,15 +155,22 @@ export function useNotifications(
   const [migrationRequired, setMigrationRequired] = useState(false);
   const [realtimeStatus, setRealtimeStatus] =
     useState<RealtimeConnectionStatus>('idle');
+  const [isDeletingAll, setIsDeletingAll] = useState(false);
 
   const isLoadingInFlightRef = useRef(false);
   const queuedSilentRefreshRef = useRef(false);
   const activeUserIdRef = useRef<string | undefined>(undefined);
+  const dataEpochRef = useRef(0);
+  const deleteAllInFlightRef = useRef(false);
+  const notificationsRef = useRef<OwnerNotification[]>(notifications);
   const onNotificationsLoadedRef = useRef(options?.onNotificationsLoaded);
   const onRealtimePayloadRef = useRef(options?.onRealtimePayload);
+  const onAllNotificationsDeletedRef = useRef(options?.onAllNotificationsDeleted);
 
+  notificationsRef.current = notifications;
   onNotificationsLoadedRef.current = options?.onNotificationsLoaded;
   onRealtimePayloadRef.current = options?.onRealtimePayload;
+  onAllNotificationsDeletedRef.current = options?.onAllNotificationsDeleted;
 
   const loadNotifications = useCallback(
     async (options?: { silent?: boolean }) => {
@@ -177,6 +185,7 @@ export function useNotifications(
 
       isLoadingInFlightRef.current = true;
       const requestUserId = activeUserIdRef.current;
+      const requestEpoch = dataEpochRef.current;
 
       if (!silent) {
         setViewState('loading');
@@ -187,7 +196,10 @@ export function useNotifications(
       try {
         const result = await notificationsService.fetchNotifications();
 
-        if (activeUserIdRef.current !== requestUserId) {
+        if (
+          activeUserIdRef.current !== requestUserId ||
+          dataEpochRef.current !== requestEpoch
+        ) {
           return;
         }
 
@@ -211,7 +223,11 @@ export function useNotifications(
         }
       } finally {
         isLoadingInFlightRef.current = false;
-        if (queuedSilentRefreshRef.current && activeUserIdRef.current === requestUserId) {
+        if (
+          queuedSilentRefreshRef.current &&
+          activeUserIdRef.current === requestUserId &&
+          dataEpochRef.current === requestEpoch
+        ) {
           queuedSilentRefreshRef.current = false;
           void loadNotifications({ silent: true });
         } else {
@@ -227,6 +243,9 @@ export function useNotifications(
     queuedSilentRefreshRef.current = false;
 
     if (authMode !== 'authenticated' || !userId) {
+      dataEpochRef.current += 1;
+      deleteAllInFlightRef.current = false;
+      setIsDeletingAll(false);
       setNotifications([]);
       setViewState('ready');
       setErrorMessage(null);
@@ -346,6 +365,53 @@ export function useNotifications(
     return res;
   }, []);
 
+  const deleteAllNotifications = useCallback(async () => {
+    if (deleteAllInFlightRef.current) {
+      return {
+        ok: false,
+        errorCode: 'UNKNOWN' as const,
+        message: 'جارٍ حذف جميع الإشعارات حاليًا...',
+      };
+    }
+
+    const requestUserId = activeUserIdRef.current;
+    const preDeleteSnapshot = notificationsRef.current;
+
+    deleteAllInFlightRef.current = true;
+    setIsDeletingAll(true);
+
+    try {
+      const res = await notificationsService.deleteAllNotifications();
+
+      if (activeUserIdRef.current !== requestUserId) {
+        return res;
+      }
+
+      if (res.ok) {
+        // Invalidate any pre-delete in-flight fetches so they cannot restore deleted rows
+        dataEpochRef.current += 1;
+        queuedSilentRefreshRef.current = false;
+
+        setNotifications([]);
+        setErrorMessage(null);
+        setMigrationRequired(false);
+        setViewState('empty');
+        onAllNotificationsDeletedRef.current?.(preDeleteSnapshot);
+      }
+
+      return res;
+    } catch {
+      return {
+        ok: false,
+        errorCode: 'NETWORK_ERROR' as const,
+        message: 'تعذر الاتصال بالخادم لحذف الإشعارات. يرجى المحاولة مرة أخرى.',
+      };
+    } finally {
+      deleteAllInFlightRef.current = false;
+      setIsDeletingAll(false);
+    }
+  }, []);
+
   const reloadNotifications = useCallback(async () => {
     await loadNotifications({ silent: false });
   }, [loadNotifications]);
@@ -361,9 +427,11 @@ export function useNotifications(
     errorMessage,
     migrationRequired,
     realtimeStatus,
+    isDeletingAll,
     reloadNotifications,
     silentReloadNotifications,
     markAsRead,
     markAllAsRead,
+    deleteAllNotifications,
   };
 }

@@ -25,6 +25,7 @@ export interface InstantNotificationState {
   pendingQueue: OwnerNotification[];
   shownIds: Set<string>;
   knownIds: Set<string>;
+  deletedBeforeMs: number | null;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -48,6 +49,7 @@ function cloneState(state: InstantNotificationState): InstantNotificationState {
     pendingQueue: [...state.pendingQueue],
     shownIds: new Set(state.shownIds),
     knownIds: new Set(state.knownIds),
+    deletedBeforeMs: state.deletedBeforeMs,
   };
 }
 
@@ -55,6 +57,15 @@ function sortQueueNewestFirst(items: OwnerNotification[]): OwnerNotification[] {
   return [...items].sort(
     (a, b) => parseTimestampMs(b.createdAt) - parseTimestampMs(a.createdAt)
   );
+}
+
+function isSuppressedByBulkDelete(
+  state: InstantNotificationState,
+  createdAt: string
+): boolean {
+  if (state.deletedBeforeMs === null) return false;
+  const candidateMs = parseTimestampMs(createdAt);
+  return candidateMs > 0 && candidateMs <= state.deletedBeforeMs;
 }
 
 export function createInstantNotificationState(
@@ -67,6 +78,7 @@ export function createInstantNotificationState(
     pendingQueue: [],
     shownIds: new Set<string>(),
     knownIds: new Set<string>(),
+    deletedBeforeMs: null,
   };
 }
 
@@ -91,8 +103,14 @@ function enqueueOrOpenNotification(
     return next;
   }
 
-  // Already shown during this app session -> never reopen
+  // Already shown or deleted during this app session -> never reopen
   if (next.shownIds.has(id)) {
+    return next;
+  }
+
+  // Strictly suppress stale notifications whose creation time predates/matches a bulk delete
+  if (isSuppressedByBulkDelete(next, notification.createdAt)) {
+    next.shownIds.add(id);
     return next;
   }
 
@@ -189,8 +207,13 @@ export function reconcileNotificationsSnapshot(
   // 3. Detect brand-new unread notifications missing from both knownIds and shownIds
   const brandNewUnread: OwnerNotification[] = [];
   for (const item of list) {
+    const isSuppressed = isSuppressedByBulkDelete(next, item.createdAt);
     const isNew = !next.knownIds.has(item.id) && !next.shownIds.has(item.id);
     next.knownIds.add(item.id);
+    if (isSuppressed) {
+      next.shownIds.add(item.id);
+      continue;
+    }
     if (isNew && !item.isRead) {
       brandNewUnread.push(item);
     }
@@ -397,6 +420,63 @@ export function removeNotificationFromInstantQueue(
 
   const next = cloneState(state);
   next.pendingQueue = next.pendingQueue.filter((item) => item.id !== cleanId);
+  return next;
+}
+
+export interface ClearAllInstantNotificationsOptions {
+  deletedIds?: string[];
+  deletedCreatedAts?: string[];
+}
+
+/**
+ * Clears the active popup and pending queue immediately after a confirmed bulk delete.
+ * Preserves all deleted/known IDs in shownIds/knownIds and tracks the latest deleted
+ * timestamp so stale snapshots, delayed Realtime events, or foreground pushes cannot
+ * reopen deleted notifications, while genuinely newer post-delete notifications still work.
+ */
+export function clearAllInstantNotifications(
+  state: InstantNotificationState,
+  options?: ClearAllInstantNotificationsOptions
+): InstantNotificationState {
+  const next = cloneState(state);
+  let maxDeletedMs = next.deletedBeforeMs ?? 0;
+
+  const trackTimestamp = (iso: string | undefined) => {
+    if (!iso) return;
+    const ms = parseTimestampMs(iso);
+    if (ms > maxDeletedMs) {
+      maxDeletedMs = ms;
+    }
+  };
+
+  if (next.activeNotification) {
+    next.shownIds.add(next.activeNotification.id);
+    next.knownIds.add(next.activeNotification.id);
+    trackTimestamp(next.activeNotification.createdAt);
+  }
+
+  for (const item of next.pendingQueue) {
+    next.shownIds.add(item.id);
+    next.knownIds.add(item.id);
+    trackTimestamp(item.createdAt);
+  }
+
+  for (const rawId of options?.deletedIds ?? []) {
+    const id = rawId.trim();
+    if (!id) continue;
+    next.shownIds.add(id);
+    next.knownIds.add(id);
+  }
+
+  for (const iso of options?.deletedCreatedAts ?? []) {
+    trackTimestamp(iso);
+  }
+
+  next.activeNotification = null;
+  next.pendingQueue = [];
+  next.initialized = true;
+  next.deletedBeforeMs = maxDeletedMs > 0 ? maxDeletedMs : next.deletedBeforeMs;
+
   return next;
 }
 
