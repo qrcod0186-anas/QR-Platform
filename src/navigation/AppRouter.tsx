@@ -10,6 +10,7 @@ import { useAuth } from '../hooks/useAuth';
 import { useCards } from '../hooks/useCards';
 import { useNavigation } from '../hooks/useNavigation';
 import { useNotifications } from '../hooks/useNotifications';
+import { usePushNotifications } from '../hooks/usePushNotifications';
 import { AppShellLayout } from '../layouts/AppShellLayout';
 import { AuthLayout } from '../layouts/AuthLayout';
 import { BlockedVisitorsPage } from '../pages/account/BlockedVisitorsPage';
@@ -63,12 +64,23 @@ export const AppRouter: React.FC = () => {
     errorMessage: notificationsErrorMessage,
     migrationRequired: notificationsMigrationRequired,
     reloadNotifications,
+    silentReloadNotifications,
     markAsRead,
     markAllAsRead,
   } = useNotifications(authMode, user?.id);
 
   const { currentRoute, selectedCardId, navigate, openCardDetails, goBack } =
     useNavigation('welcome');
+
+  usePushNotifications({
+    authMode,
+    userId: user?.id,
+    cards,
+    cardsViewState: viewState,
+    onRefreshNotifications: silentReloadNotifications,
+    onNavigateApp: navigate,
+    onOpenCardDetails: openCardDetails,
+  });
 
   const handleSignOut = async () => {
     await signOut();

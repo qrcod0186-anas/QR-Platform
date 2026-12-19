@@ -40,6 +40,8 @@ interface CarVisitorAlertsSectionProps {
   cardId: string;
   cardSerialNumber: string;
   isCardLocked?: boolean;
+  isExpanded?: boolean;
+  onToggle?: () => void;
 }
 
 const ALERT_TYPE_LABELS_AR: Record<string, string> = {
@@ -114,6 +116,8 @@ export const CarVisitorAlertsSection: React.FC<CarVisitorAlertsSectionProps> = (
   cardId,
   cardSerialNumber,
   isCardLocked = false,
+  isExpanded = true,
+  onToggle,
 }) => {
   const [viewState, setViewState] = useState<AsyncViewState>('loading');
   const [alerts, setAlerts] = useState<CarVisitorAlert[]>([]);
@@ -452,34 +456,107 @@ export const CarVisitorAlertsSection: React.FC<CarVisitorAlertsSectionProps> = (
   };
 
   return (
-    <SurfaceCard padding="md" className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#D4AF37]/15 pb-3">
-        <div className="flex items-start gap-2.5">
-          <MessageSquareWarning
-            className="mt-0.5 h-5 w-5 shrink-0 text-[#D4AF37]"
+    <SurfaceCard
+      padding="none"
+      className={cn(
+        'overflow-hidden transition-colors',
+        onToggle && isExpanded && 'border-[#D4AF37]/40'
+      )}
+    >
+      {onToggle ? (
+        <button
+          type="button"
+          id="card-accordion-trigger-visitor-alerts"
+          aria-expanded={isExpanded}
+          aria-controls="card-accordion-panel-visitor-alerts"
+          onClick={onToggle}
+          className="flex w-full items-center justify-between gap-3 px-4 py-4 text-right transition-colors hover:bg-white/[0.03] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#D4AF37] cursor-pointer sm:px-5"
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <MessageSquareWarning
+              className="mt-0.5 h-5 w-5 shrink-0 text-[#D4AF37]"
+              aria-hidden="true"
+            />
+            <div className="space-y-0.5 min-w-0">
+              <h3 className="text-base font-bold text-[#F3D578]">
+                تنبيهات زوار المركبة وإدارة الزوار
+              </h3>
+              <p className="text-xs text-[#A69E88]">
+                تُجمَّع تنبيهات كل زائر في بطاقة واحدة مع بصمة رسومية ورمز عرض موحّد دون كشف أي
+                بيانات تقنية أو شخصية.
+              </p>
+            </div>
+          </div>
+          <ChevronDown
+            className={cn(
+              'h-5 w-5 shrink-0 text-[#D4AF37] transition-transform duration-200',
+              isExpanded && 'rotate-180'
+            )}
             aria-hidden="true"
           />
-          <div className="space-y-0.5">
-            <h3 className="text-base font-bold text-[#F3D578]">
-              تنبيهات زوار المركبة وإدارة الزوار
-            </h3>
-            <p className="text-xs text-[#A69E88]">
-              تُجمَّع تنبيهات كل زائر في بطاقة واحدة مع بصمة رسومية ورمز عرض موحّد دون كشف أي
-              بيانات تقنية أو شخصية.
-            </p>
+        </button>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#D4AF37]/15 px-4 py-4 sm:px-5">
+          <div className="flex items-start gap-2.5">
+            <MessageSquareWarning
+              className="mt-0.5 h-5 w-5 shrink-0 text-[#D4AF37]"
+              aria-hidden="true"
+            />
+            <div className="space-y-0.5">
+              <h3 className="text-base font-bold text-[#F3D578]">
+                تنبيهات زوار المركبة وإدارة الزوار
+              </h3>
+              <p className="text-xs text-[#A69E88]">
+                تُجمَّع تنبيهات كل زائر في بطاقة واحدة مع بصمة رسومية ورمز عرض موحّد دون كشف أي
+                بيانات تقنية أو شخصية.
+              </p>
+            </div>
           </div>
-        </div>
 
-        <Button
-          variant="outline"
-          size="md"
-          onClick={() => void loadAlerts()}
-          disabled={viewState === 'loading'}
-          leadingIcon={<RefreshCw className="h-4 w-4" aria-hidden="true" />}
-        >
-          تحديث
-        </Button>
-      </div>
+          <Button
+            variant="outline"
+            size="md"
+            onClick={() => void loadAlerts()}
+            disabled={viewState === 'loading'}
+            leadingIcon={<RefreshCw className="h-4 w-4" aria-hidden="true" />}
+          >
+            تحديث
+          </Button>
+        </div>
+      )}
+
+      <div
+        id="card-accordion-panel-visitor-alerts"
+        role={onToggle ? 'region' : undefined}
+        aria-labelledby={onToggle ? 'card-accordion-trigger-visitor-alerts' : undefined}
+        aria-hidden={onToggle ? !isExpanded : undefined}
+        className={cn(
+          'grid transition-[grid-template-rows,opacity,visibility] duration-200 ease-out',
+          !onToggle || isExpanded
+            ? 'grid-rows-[1fr] opacity-100 visible'
+            : 'grid-rows-[0fr] opacity-0 invisible'
+        )}
+      >
+        <div className="overflow-hidden">
+          <div
+            className={cn(
+              'space-y-4 px-4 py-4 sm:px-5',
+              onToggle && 'border-t border-[#D4AF37]/15'
+            )}
+          >
+            {onToggle && (
+              <div className="flex justify-end">
+                <Button
+                  variant="outline"
+                  size="md"
+                  onClick={() => void loadAlerts()}
+                  disabled={viewState === 'loading'}
+                  leadingIcon={<RefreshCw className="h-4 w-4" aria-hidden="true" />}
+                >
+                  تحديث
+                </Button>
+              </div>
+            )}
 
       <AlertBanner
         variant="info"
@@ -804,6 +881,10 @@ export const CarVisitorAlertsSection: React.FC<CarVisitorAlertsSectionProps> = (
           })}
         </div>
       )}
+
+          </div>
+        </div>
+      </div>
 
       {/* Report Visitor Modal */}
       <ModalSheet

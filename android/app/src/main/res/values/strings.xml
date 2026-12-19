@@ -4,4 +4,6 @@
     <string name="title_activity_main">QREZA</string>
     <string name="package_name">com.manas.qreza</string>
     <string name="custom_url_scheme">com.manas.qreza</string>
+    <string name="notification_channel_qreza_alerts">تنبيهات QREZA</string>
+    <string name="notification_channel_qreza_alerts_desc">تنبيهات زوار المركبات وإشعارات الكروت من تطبيق QREZA</string>
 </resources>

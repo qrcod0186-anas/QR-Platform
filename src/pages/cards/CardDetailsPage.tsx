@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Ban,
   Bell,
   Check,
+  ChevronDown,
   Copy,
   Edit3,
   PauseCircle,
@@ -56,6 +57,20 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
     title: string;
     message: string;
   } | null>(null);
+  type CardAccordionSection =
+    | 'visibility'
+    | 'notifications'
+    | 'visitor_alerts'
+    | 'lifecycle';
+  const [openSection, setOpenSection] = useState<CardAccordionSection | null>(null);
+
+  useEffect(() => {
+    setOpenSection(null);
+  }, [card?.id]);
+
+  const handleToggleSection = (section: CardAccordionSection) => {
+    setOpenSection((prev) => (prev === section ? null : section));
+  };
 
   if (!card) {
     return (
@@ -379,250 +394,387 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
         </div>
       </SurfaceCard>
 
-      <div className="grid gap-6 lg:grid-cols-12">
-        {/* Service-Specific Data Section */}
-        <SurfaceCard padding="md" className="space-y-4 lg:col-span-6">
-          <div className="flex items-center justify-between border-b border-[#D4AF37]/15 pb-3">
-            <div className="flex items-center gap-2.5">
-              <QrCode className="h-5 w-5 text-[#D4AF37]" aria-hidden="true" />
-              <h3 className="text-base font-bold text-[#F3D578]">
-                بيانات الخدمة ({serviceTitle})
-              </h3>
-            </div>
-            {statusMeta.canUserEdit && isVehicleCard && (
-              <button
-                type="button"
-                onClick={() => setIsEditModalOpen(true)}
-                className="text-xs font-bold text-[#E5C76B] hover:text-[#F3D578] hover:underline cursor-pointer"
-              >
-                تعديل
-              </button>
-            )}
-          </div>
-
-          {vehicleProfile ? (
-            <dl className="divide-y divide-[#D4AF37]/15 text-sm">
-              <div className="flex items-center justify-between gap-4 py-3">
-                <dt className="text-[#A69E88]">اسم / وصف المركبة</dt>
-                <dd className="font-semibold text-[#F5F0E1]">
-                  {vehicleProfile.vehicleLabel ?? 'غير محدد'}
-                </dd>
-              </div>
-              <div className="flex items-center justify-between gap-4 py-3">
-                <dt className="text-[#A69E88]">لون المركبة</dt>
-                <dd className="font-semibold text-[#F5F0E1]">
-                  {vehicleProfile.vehicleColor ?? 'غير محدد'}
-                </dd>
-              </div>
-              <div className="flex items-center justify-between gap-4 py-3">
-                <dt className="text-[#A69E88]">تلميح اللوحة</dt>
-                <dd className="font-mono font-semibold text-[#F5F0E1] tabular-nums" dir="ltr">
-                  {vehicleProfile.plateHint ?? 'غير محدد'}
-                </dd>
-              </div>
-            </dl>
-          ) : isVehicleCard ? (
-            <AlertBanner
-              variant="info"
-              title="ملف المركبة غير مضاف حاليًا"
-              message="لم تُسجل بيانات مركبة نشطة لهذا الكارت حاليًا."
-            />
-          ) : (
-            <p className="text-sm leading-relaxed text-[#C8C0AA]">
-              {serviceDef.shortDescriptionAr}
-            </p>
-          )}
-        </SurfaceCard>
-
-        {/* Independent Card Settings / Vehicle Visibility Flags */}
-        <SurfaceCard padding="md" className="space-y-2 lg:col-span-6">
-          <div className="flex items-center gap-2.5 border-b border-[#D4AF37]/15 pb-3">
-            <Shield className="h-5 w-5 text-[#D4AF37]" aria-hidden="true" />
+      {/* Service-Specific Data Section */}
+      <SurfaceCard padding="md" className="space-y-4">
+        <div className="flex items-center justify-between border-b border-[#D4AF37]/15 pb-3">
+          <div className="flex items-center gap-2.5">
+            <QrCode className="h-5 w-5 text-[#D4AF37]" aria-hidden="true" />
             <h3 className="text-base font-bold text-[#F3D578]">
-              {vehicleProfile ? 'إعدادات الظهور للمركبة' : 'إعدادات الكارت المستقلة'}
+              بيانات الخدمة ({serviceTitle})
             </h3>
           </div>
-
-          {vehicleProfile ? (
-            <div className="divide-y divide-[#D4AF37]/15">
-              <ToggleSwitch
-                label="إظهار اسم المالك"
-                description="عرض اسم مالك الكارت في صفحة المركبة العامة."
-                checked={vehicleProfile.showOwnerName}
-                onChange={() => {}}
-                disabled
-              />
-              <ToggleSwitch
-                label="إظهار وصف المركبة"
-                description="عرض اسم أو نوع المركبة للزائر عند مسح الكارت."
-                checked={vehicleProfile.showVehicleLabel}
-                onChange={() => {}}
-                disabled
-              />
-              <ToggleSwitch
-                label="إظهار لون المركبة"
-                description="عرض لون المركبة ضمن بطاقة التعريف العامة."
-                checked={vehicleProfile.showVehicleColor}
-                onChange={() => {}}
-                disabled
-              />
-              <ToggleSwitch
-                label="إظهار تلميح اللوحة"
-                description="عرض تلميح رقم اللوحة لتأكيد المركبة الصحيحة."
-                checked={vehicleProfile.showPlateHint}
-                onChange={() => {}}
-                disabled
-              />
-              <ToggleSwitch
-                label="إظهار خيار التواصل الهاتفي"
-                description="إتاحة التواصل المرتبط برقم الهاتف في صفحة المركبة."
-                checked={vehicleProfile.showPhone}
-                onChange={() => {}}
-                disabled
-              />
-            </div>
-          ) : (
-            <div className="divide-y divide-[#D4AF37]/15">
-              <ToggleSwitch
-                label="تفعيل صفحة الخدمة العامة عند المسح"
-                description="يسمح بعرض صفحة الخدمة لمن يمسح الكارت المطبوع بكاميرا الهاتف."
-                checked={card.settings.publicPageEnabled}
-                onChange={() => {}}
-                disabled
-              />
-              <ToggleSwitch
-                label="تأكيد المسح قبل عرض وسائل التواصل"
-                description="خطوة تحقق لحماية الخصوصية في صفحة الزائر."
-                checked={card.settings.requireScannerConfirmation}
-                onChange={() => {}}
-                disabled
-              />
-            </div>
+          {statusMeta.canUserEdit && isVehicleCard && (
+            <button
+              type="button"
+              onClick={() => setIsEditModalOpen(true)}
+              className="text-xs font-bold text-[#E5C76B] hover:text-[#F3D578] hover:underline cursor-pointer"
+            >
+              تعديل
+            </button>
           )}
-        </SurfaceCard>
-      </div>
+        </div>
 
-      {/* Per-Card DB Notification Preferences */}
-      <SurfaceCard padding="md" className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#D4AF37]/15 pb-3">
-          <div className="flex items-center gap-2.5">
-            <Bell className="h-5 w-5 text-[#D4AF37]" aria-hidden="true" />
-            <div>
-              <h3 className="text-base font-bold text-[#F3D578]">
-                تفضيلات إشعارات هذا الكارت
-              </h3>
-              <p className="text-xs text-[#A69E88]">
-                محفوظة في قاعدة البيانات لهذا الكارت بشكل مستقل.
-              </p>
+        {vehicleProfile ? (
+          <dl className="divide-y divide-[#D4AF37]/15 text-sm">
+            <div className="flex items-center justify-between gap-4 py-3">
+              <dt className="text-[#A69E88]">اسم / وصف المركبة</dt>
+              <dd className="font-semibold text-[#F5F0E1]">
+                {vehicleProfile.vehicleLabel ?? 'غير محدد'}
+              </dd>
             </div>
-          </div>
-          <span className="text-xs text-[#A69E88]">
-            {isSavingPrefs
-              ? 'جارٍ الحفظ...'
-              : hasSavedNotificationRecord
-                ? 'محفوظ في قاعدة البيانات'
-                : 'الإعداد الافتراضي (لم يُخصّص بعد)'}
-          </span>
-        </div>
-
-        <div className="divide-y divide-[#D4AF37]/15">
-          <ToggleSwitch
-            label="تنبيه عند إرسال تنبيه من زائر"
-            description="إشعارك في مركز الإشعارات عندما يرسل الزائر تنبيهًا عبر صفحة هذا الكارت."
-            checked={notifyOnVisitorAlert}
-            onChange={(val) =>
-              void handleToggleNotificationPref('notifyOnVisitorAlert', val)
-            }
-            disabled={
-              isSavingPrefs ||
-              isBusy ||
-              statusMeta.isAdminLocked ||
-              effectiveStatus === 'transferred' ||
-              effectiveStatus === 'relinquished'
-            }
+            <div className="flex items-center justify-between gap-4 py-3">
+              <dt className="text-[#A69E88]">لون المركبة</dt>
+              <dd className="font-semibold text-[#F5F0E1]">
+                {vehicleProfile.vehicleColor ?? 'غير محدد'}
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-4 py-3">
+              <dt className="text-[#A69E88]">تلميح اللوحة</dt>
+              <dd className="font-mono font-semibold text-[#F5F0E1] tabular-nums" dir="ltr">
+                {vehicleProfile.plateHint ?? 'غير محدد'}
+              </dd>
+            </div>
+          </dl>
+        ) : isVehicleCard ? (
+          <AlertBanner
+            variant="info"
+            title="ملف المركبة غير مضاف حاليًا"
+            message="لم تُسجل بيانات مركبة نشطة لهذا الكارت حاليًا."
           />
-          <ToggleSwitch
-            label="تنبيه عند مسح رمز QR"
-            description="إشعارك عند كل مسح لرمز QR الخاص بهذا الكارت حتى بدون رسالة زائر."
-            checked={notifyOnQrScan}
-            onChange={(val) =>
-              void handleToggleNotificationPref('notifyOnQrScan', val)
-            }
-            disabled={
-              isSavingPrefs ||
-              isBusy ||
-              statusMeta.isAdminLocked ||
-              effectiveStatus === 'transferred' ||
-              effectiveStatus === 'relinquished'
-            }
-          />
-        </div>
+        ) : (
+          <p className="text-sm leading-relaxed text-[#C8C0AA]">
+            {serviceDef.shortDescriptionAr}
+          </p>
+        )}
       </SurfaceCard>
 
-      {isVehicleCard && (
-        <CarVisitorAlertsSection
-          cardId={card.id}
-          cardSerialNumber={card.serialNumber}
-          isCardLocked={statusMeta.isAdminLocked}
-        />
-      )}
-
-      {/* Card Lifecycle Danger / Ownership Actions */}
-      {(statusMeta.canUserDeactivate || statusMeta.canUserRelinquish) && (
-        <SurfaceCard padding="md" className="space-y-4 border-rose-500/25">
-          <div className="flex items-center gap-2 border-b border-[#D4AF37]/15 pb-3">
-            <ShieldAlert className="h-5 w-5 text-rose-300" aria-hidden="true" />
-            <h3 className="text-base font-bold text-[#F3D578]">
-              إدارة صلاحية الكارت والملكية
-            </h3>
-          </div>
-
-          <div className="grid gap-4 md:grid-cols-2">
-            {statusMeta.canUserDeactivate && (
-              <div className="flex flex-col justify-between gap-3 rounded-xl border border-[#D4AF37]/20 bg-[#09090B]/70 p-4">
-                <div className="space-y-1">
-                  <p className="text-sm font-bold text-[#F5F0E1]">إلغاء تفعيل الكارت</p>
-                  <p className="text-xs leading-relaxed text-[#A69E88]">
-                    يوقف الصفحة العامة وينهي ربط بيانات المركبة النشطة مع الاحتفاظ بملكية الكارت لك
-                    لإعادة تفعيله لاحقًا.
-                  </p>
-                </div>
-                <Button
-                  variant="outline"
-                  onClick={() => setIsDeactivateModalOpen(true)}
-                  disabled={isBusy}
-                  leadingIcon={<Ban className="h-4 w-4" aria-hidden="true" />}
-                >
-                  إلغاء تفعيل الكارت
-                </Button>
+      {/* Mutually-Exclusive Collapsible Service & Management Accordions */}
+      <div className="space-y-4">
+        {/* Independent Card Settings / Vehicle Visibility Flags */}
+        <SurfaceCard
+          padding="none"
+          className={cn(
+            'overflow-hidden transition-colors',
+            openSection === 'visibility' && 'border-[#D4AF37]/40'
+          )}
+        >
+          <button
+            type="button"
+            id="card-accordion-trigger-visibility"
+            aria-expanded={openSection === 'visibility'}
+            aria-controls="card-accordion-panel-visibility"
+            onClick={() => handleToggleSection('visibility')}
+            className="flex w-full items-center justify-between gap-3 px-4 py-4 text-right transition-colors hover:bg-white/[0.03] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#D4AF37] cursor-pointer sm:px-5"
+          >
+            <div className="flex items-start gap-2.5 min-w-0">
+              <Shield className="mt-0.5 h-5 w-5 shrink-0 text-[#D4AF37]" aria-hidden="true" />
+              <div className="space-y-0.5 min-w-0">
+                <h3 className="text-base font-bold text-[#F3D578]">
+                  {vehicleProfile ? 'إعدادات الظهور للمركبة' : 'إعدادات الكارت المستقلة'}
+                </h3>
+                <p className="text-xs text-[#A69E88]">
+                  {vehicleProfile
+                    ? 'التحكم في البيانات التي تظهر للزائر عند مسح كارت المركبة.'
+                    : 'إعدادات العرض والخصوصية الأساسية لهذا الكارت.'}
+                </p>
               </div>
-            )}
+            </div>
+            <ChevronDown
+              className={cn(
+                'h-5 w-5 shrink-0 text-[#D4AF37] transition-transform duration-200',
+                openSection === 'visibility' && 'rotate-180'
+              )}
+              aria-hidden="true"
+            />
+          </button>
 
-            {statusMeta.canUserRelinquish && (
-              <div className="flex flex-col justify-between gap-3 rounded-xl border border-rose-500/30 bg-rose-950/15 p-4">
-                <div className="space-y-1">
-                  <p className="text-sm font-bold text-rose-200">التنازل عن الكارت</p>
-                  <p className="text-xs leading-relaxed text-rose-200/80">
-                    إجراء نهائي يزيل الكارت من حسابك وقائمتك بشكل دائم ويوقفه عن العمل مع حفظ سجل
-                    الملكية.
-                  </p>
-                </div>
-                <Button
-                  variant="danger"
-                  onClick={() => {
-                    setRelinquishConfirmText('');
-                    setIsRelinquishModalOpen(true);
-                  }}
-                  disabled={isBusy}
-                  leadingIcon={<UserMinus className="h-4 w-4" aria-hidden="true" />}
-                >
-                  التنازل عن الكارت نهائيًا
-                </Button>
-              </div>
+          <div
+            id="card-accordion-panel-visibility"
+            role="region"
+            aria-labelledby="card-accordion-trigger-visibility"
+            aria-hidden={openSection !== 'visibility'}
+            className={cn(
+              'grid transition-[grid-template-rows,opacity,visibility] duration-200 ease-out',
+              openSection === 'visibility'
+                ? 'grid-rows-[1fr] opacity-100 visible'
+                : 'grid-rows-[0fr] opacity-0 invisible'
             )}
+          >
+            <div className="overflow-hidden">
+              <div className="border-t border-[#D4AF37]/15 px-4 py-2 sm:px-5">
+                {vehicleProfile ? (
+                  <div className="divide-y divide-[#D4AF37]/15">
+                    <ToggleSwitch
+                      label="إظهار اسم المالك"
+                      description="عرض اسم مالك الكارت في صفحة المركبة العامة."
+                      checked={vehicleProfile.showOwnerName}
+                      onChange={() => {}}
+                      disabled
+                    />
+                    <ToggleSwitch
+                      label="إظهار وصف المركبة"
+                      description="عرض اسم أو نوع المركبة للزائر عند مسح الكارت."
+                      checked={vehicleProfile.showVehicleLabel}
+                      onChange={() => {}}
+                      disabled
+                    />
+                    <ToggleSwitch
+                      label="إظهار لون المركبة"
+                      description="عرض لون المركبة ضمن بطاقة التعريف العامة."
+                      checked={vehicleProfile.showVehicleColor}
+                      onChange={() => {}}
+                      disabled
+                    />
+                    <ToggleSwitch
+                      label="إظهار تلميح اللوحة"
+                      description="عرض تلميح رقم اللوحة لتأكيد المركبة الصحيحة."
+                      checked={vehicleProfile.showPlateHint}
+                      onChange={() => {}}
+                      disabled
+                    />
+                    <ToggleSwitch
+                      label="إظهار خيار التواصل الهاتفي"
+                      description="إتاحة التواصل المرتبط برقم الهاتف في صفحة المركبة."
+                      checked={vehicleProfile.showPhone}
+                      onChange={() => {}}
+                      disabled
+                    />
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[#D4AF37]/15">
+                    <ToggleSwitch
+                      label="تفعيل صفحة الخدمة العامة عند المسح"
+                      description="يسمح بعرض صفحة الخدمة لمن يمسح الكارت المطبوع بكاميرا الهاتف."
+                      checked={card.settings.publicPageEnabled}
+                      onChange={() => {}}
+                      disabled
+                    />
+                    <ToggleSwitch
+                      label="تأكيد المسح قبل عرض وسائل التواصل"
+                      description="خطوة تحقق لحماية الخصوصية في صفحة الزائر."
+                      checked={card.settings.requireScannerConfirmation}
+                      onChange={() => {}}
+                      disabled
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
         </SurfaceCard>
-      )}
+
+        {/* Per-Card DB Notification Preferences */}
+        <SurfaceCard
+          padding="none"
+          className={cn(
+            'overflow-hidden transition-colors',
+            openSection === 'notifications' && 'border-[#D4AF37]/40'
+          )}
+        >
+          <button
+            type="button"
+            id="card-accordion-trigger-notifications"
+            aria-expanded={openSection === 'notifications'}
+            aria-controls="card-accordion-panel-notifications"
+            onClick={() => handleToggleSection('notifications')}
+            className="flex w-full items-center justify-between gap-3 px-4 py-4 text-right transition-colors hover:bg-white/[0.03] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#D4AF37] cursor-pointer sm:px-5"
+          >
+            <div className="flex items-start gap-2.5 min-w-0">
+              <Bell className="mt-0.5 h-5 w-5 shrink-0 text-[#D4AF37]" aria-hidden="true" />
+              <div className="space-y-0.5 min-w-0">
+                <h3 className="text-base font-bold text-[#F3D578]">
+                  تفضيلات إشعارات هذا الكارت
+                </h3>
+                <p className="text-xs text-[#A69E88]">
+                  محفوظة في قاعدة البيانات لهذا الكارت بشكل مستقل.
+                </p>
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-2.5">
+              <span className="hidden text-xs text-[#A69E88] sm:inline">
+                {isSavingPrefs
+                  ? 'جارٍ الحفظ...'
+                  : hasSavedNotificationRecord
+                    ? 'محفوظ في قاعدة البيانات'
+                    : 'الإعداد الافتراضي (لم يُخصّص بعد)'}
+              </span>
+              <ChevronDown
+                className={cn(
+                  'h-5 w-5 shrink-0 text-[#D4AF37] transition-transform duration-200',
+                  openSection === 'notifications' && 'rotate-180'
+                )}
+                aria-hidden="true"
+              />
+            </div>
+          </button>
+
+          <div
+            id="card-accordion-panel-notifications"
+            role="region"
+            aria-labelledby="card-accordion-trigger-notifications"
+            aria-hidden={openSection !== 'notifications'}
+            className={cn(
+              'grid transition-[grid-template-rows,opacity,visibility] duration-200 ease-out',
+              openSection === 'notifications'
+                ? 'grid-rows-[1fr] opacity-100 visible'
+                : 'grid-rows-[0fr] opacity-0 invisible'
+            )}
+          >
+            <div className="overflow-hidden">
+              <div className="space-y-1 border-t border-[#D4AF37]/15 px-4 py-3 sm:px-5">
+                <div className="pb-1 text-xs text-[#A69E88] sm:hidden">
+                  {isSavingPrefs
+                    ? 'جارٍ الحفظ...'
+                    : hasSavedNotificationRecord
+                      ? 'محفوظ في قاعدة البيانات'
+                      : 'الإعداد الافتراضي (لم يُخصّص بعد)'}
+                </div>
+                <div className="divide-y divide-[#D4AF37]/15">
+                  <ToggleSwitch
+                    label="تنبيه عند إرسال تنبيه من زائر"
+                    description="إشعارك في مركز الإشعارات عندما يرسل الزائر تنبيهًا عبر صفحة هذا الكارت."
+                    checked={notifyOnVisitorAlert}
+                    onChange={(val) =>
+                      void handleToggleNotificationPref('notifyOnVisitorAlert', val)
+                    }
+                    disabled={
+                      isSavingPrefs ||
+                      isBusy ||
+                      statusMeta.isAdminLocked ||
+                      effectiveStatus === 'transferred' ||
+                      effectiveStatus === 'relinquished'
+                    }
+                  />
+                  <ToggleSwitch
+                    label="تنبيه عند مسح رمز QR"
+                    description="إشعارك عند كل مسح لرمز QR الخاص بهذا الكارت حتى بدون رسالة زائر."
+                    checked={notifyOnQrScan}
+                    onChange={(val) =>
+                      void handleToggleNotificationPref('notifyOnQrScan', val)
+                    }
+                    disabled={
+                      isSavingPrefs ||
+                      isBusy ||
+                      statusMeta.isAdminLocked ||
+                      effectiveStatus === 'transferred' ||
+                      effectiveStatus === 'relinquished'
+                    }
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        </SurfaceCard>
+
+        {isVehicleCard && (
+          <CarVisitorAlertsSection
+            cardId={card.id}
+            cardSerialNumber={card.serialNumber}
+            isCardLocked={statusMeta.isAdminLocked}
+            isExpanded={openSection === 'visitor_alerts'}
+            onToggle={() => handleToggleSection('visitor_alerts')}
+          />
+        )}
+
+        {/* Card Lifecycle Danger / Ownership Actions */}
+        {(statusMeta.canUserDeactivate || statusMeta.canUserRelinquish) && (
+          <SurfaceCard
+            padding="none"
+            className={cn(
+              'overflow-hidden border-rose-500/25 transition-colors',
+              openSection === 'lifecycle' && 'border-rose-500/45'
+            )}
+          >
+            <button
+              type="button"
+              id="card-accordion-trigger-lifecycle"
+              aria-expanded={openSection === 'lifecycle'}
+              aria-controls="card-accordion-panel-lifecycle"
+              onClick={() => handleToggleSection('lifecycle')}
+              className="flex w-full items-center justify-between gap-3 px-4 py-4 text-right transition-colors hover:bg-rose-500/[0.04] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#D4AF37] cursor-pointer sm:px-5"
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-rose-300" aria-hidden="true" />
+                <div className="space-y-0.5 min-w-0">
+                  <h3 className="text-base font-bold text-[#F3D578]">
+                    إدارة صلاحية الكارت والملكية
+                  </h3>
+                  <p className="text-xs text-[#A69E88]">
+                    إلغاء تفعيل الكارت مؤقتًا أو التنازل النهائي عن ملكيته.
+                  </p>
+                </div>
+              </div>
+              <ChevronDown
+                className={cn(
+                  'h-5 w-5 shrink-0 text-rose-300 transition-transform duration-200',
+                  openSection === 'lifecycle' && 'rotate-180'
+                )}
+                aria-hidden="true"
+              />
+            </button>
+
+            <div
+              id="card-accordion-panel-lifecycle"
+              role="region"
+              aria-labelledby="card-accordion-trigger-lifecycle"
+              aria-hidden={openSection !== 'lifecycle'}
+              className={cn(
+                'grid transition-[grid-template-rows,opacity,visibility] duration-200 ease-out',
+                openSection === 'lifecycle'
+                  ? 'grid-rows-[1fr] opacity-100 visible'
+                  : 'grid-rows-[0fr] opacity-0 invisible'
+              )}
+            >
+              <div className="overflow-hidden">
+                <div className="grid gap-4 border-t border-rose-500/20 px-4 py-4 md:grid-cols-2 sm:px-5">
+                  {statusMeta.canUserDeactivate && (
+                    <div className="flex flex-col justify-between gap-3 rounded-xl border border-[#D4AF37]/20 bg-[#09090B]/70 p-4">
+                      <div className="space-y-1">
+                        <p className="text-sm font-bold text-[#F5F0E1]">إلغاء تفعيل الكارت</p>
+                        <p className="text-xs leading-relaxed text-[#A69E88]">
+                          يوقف الصفحة العامة وينهي ربط بيانات المركبة النشطة مع الاحتفاظ بملكية
+                          الكارت لك لإعادة تفعيله لاحقًا.
+                        </p>
+                      </div>
+                      <Button
+                        variant="outline"
+                        onClick={() => setIsDeactivateModalOpen(true)}
+                        disabled={isBusy}
+                        leadingIcon={<Ban className="h-4 w-4" aria-hidden="true" />}
+                      >
+                        إلغاء تفعيل الكارت
+                      </Button>
+                    </div>
+                  )}
+
+                  {statusMeta.canUserRelinquish && (
+                    <div className="flex flex-col justify-between gap-3 rounded-xl border border-rose-500/30 bg-rose-950/15 p-4">
+                      <div className="space-y-1">
+                        <p className="text-sm font-bold text-rose-200">التنازل عن الكارت</p>
+                        <p className="text-xs leading-relaxed text-rose-200/80">
+                          إجراء نهائي يزيل الكارت من حسابك وقائمتك بشكل دائم ويوقفه عن العمل مع
+                          حفظ سجل الملكية.
+                        </p>
+                      </div>
+                      <Button
+                        variant="danger"
+                        onClick={() => {
+                          setRelinquishConfirmText('');
+                          setIsRelinquishModalOpen(true);
+                        }}
+                        disabled={isBusy}
+                        leadingIcon={<UserMinus className="h-4 w-4" aria-hidden="true" />}
+                      >
+                        التنازل عن الكارت نهائيًا
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </SurfaceCard>
+        )}
+      </div>
 
       {/* Edit Vehicle Profile Modal */}
       <ModalSheet

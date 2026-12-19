@@ -2,6 +2,7 @@ import { App } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
 import { useCallback, useEffect, useState } from 'react';
 import { authService } from '../services/auth/authService';
+import { pushNotificationsService } from '../services/notifications/pushNotificationsService';
 import { deviceService } from '../services/platform/deviceService';
 import type {
   AuthMode,
@@ -266,14 +267,29 @@ export function useAuth() {
   }, [applySessionSnapshot]);
 
   const signOut = useCallback(async () => {
+    try {
+      await Promise.race([
+        pushNotificationsService.disableCurrentDevice(user?.id),
+        new Promise<void>((resolve) => {
+          window.setTimeout(resolve, 2500);
+        }),
+      ]);
+    } catch {
+      // Sign-out must never fail because of push token deactivation
+    }
     await authService.signOut();
     setAuthMode('unauthenticated');
     setUser(null);
     setSessionErrorMessage(null);
     setAuthFeedback(null);
-  }, []);
+  }, [user?.id]);
 
   const clearLocalSessionAfterAccountDeletion = useCallback(async () => {
+    try {
+      await pushNotificationsService.stop();
+    } catch {
+      // Ignore push listener cleanup errors after deletion
+    }
     try {
       await authService.signOut();
     } catch {

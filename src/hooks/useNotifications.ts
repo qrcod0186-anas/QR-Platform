@@ -334,6 +334,10 @@ export function useNotifications(authMode: AuthMode, userId?: string) {
     await loadNotifications({ silent: false });
   }, [loadNotifications]);
 
+  const silentReloadNotifications = useCallback(async () => {
+    await loadNotifications({ silent: true });
+  }, [loadNotifications]);
+
   return {
     notifications,
     unreadCount,
@@ -342,6 +346,7 @@ export function useNotifications(authMode: AuthMode, userId?: string) {
     migrationRequired,
     realtimeStatus,
     reloadNotifications,
+    silentReloadNotifications,
     markAsRead,
     markAllAsRead,
   };
