@@ -8,6 +8,9 @@ import {
   classifyFcmSendError,
   clearFcmAccessTokenCacheForTests,
   constantTimeEqual,
+  DEFAULT_FCM_DISPATCH_BUDGET_MS,
+  DEFAULT_FCM_MAX_DEVICES_PER_RUN,
+  DEFAULT_FCM_RETRY_BUDGET_MS,
   DEFAULT_FCM_SEND_TIMEOUT_MS,
   disablePushDevicesForDeletedUser,
   dispatchFcmForOwnerNotification,
@@ -777,12 +780,33 @@ test('FCM static checks: Android config, no fake google-services.json, no client
     true
   );
   assert.equal(dispatchMigrationSql.includes('ROLLBACK SQL'), true);
+  assert.equal(
+    dispatchMigrationSql.includes("d.status = 'exhausted'") &&
+      dispatchMigrationSql.includes("d.status = 'retryable_failed'") &&
+      dispatchMigrationSql.includes("d.status = 'processing' AND d.lease_expires_at <= v_now"),
+    true,
+    'claim_fcm_notification_dispatch must reclaim exhausted, retryable_failed, and expired processing at max attempts in a single manual recovery run'
+  );
   assert.equal(senderFn.includes('claim_fcm_notification_dispatch'), true);
   assert.equal(senderFn.includes('complete_fcm_notification_dispatch'), true);
   assert.equal(senderFn.includes('list_unprocessed_fcm_notifications'), true);
   assert.equal(senderFn.includes('include_exhausted'), true);
   assert.equal(senderFn.includes('exhausted_notifications'), true);
   assert.equal(senderFn.includes('exhausted_device_attempts'), true);
+  assert.equal(senderFn.includes('DEFAULT_FCM_MAX_DEVICES_PER_RUN'), true);
+  assert.equal(senderFn.includes('DEFAULT_FCM_DISPATCH_BUDGET_MS'), true);
+  assert.equal(senderFn.includes('DEFAULT_FCM_RETRY_BUDGET_MS'), true);
+  assert.equal(senderFn.includes('deferred_devices'), true);
+  assert.equal(senderFn.includes('deferred_notifications'), true);
+  assert.equal(senderFn.includes('budget_exhausted'), true);
+  assert.equal(DEFAULT_FCM_MAX_DEVICES_PER_RUN, 5);
+  assert.equal(DEFAULT_FCM_DISPATCH_BUDGET_MS, 35_000);
+  assert.equal(DEFAULT_FCM_RETRY_BUDGET_MS, 35_000);
+  const fcmSharedSrc = readFileSync(
+    path.join(root, 'supabase/functions/_shared/fcm.ts'),
+    'utf8'
+  );
+  assert.equal(fcmSharedSrc.includes('BATCH_BUDGET_REACHED'), true);
 
   // Scheduled automatic retry workflow static checks
   const retryWorkflow = readFileSync(
@@ -794,6 +818,8 @@ test('FCM static checks: Android config, no fake google-services.json, no client
   assert.equal(retryWorkflow.includes('x-qreza-webhook-secret'), true);
   assert.equal(retryWorkflow.includes('include_config_errors'), true);
   assert.equal(retryWorkflow.includes('include_exhausted'), true);
+  assert.equal(retryWorkflow.includes('deferred_notifications'), true);
+  assert.equal(retryWorkflow.includes('budget_exhausted'), true);
   assert.equal(retryWorkflow.includes('--max-time 50'), true);
   assert.equal(retryWorkflow.includes('SUPABASE_URL: ${{ secrets.SUPABASE_URL }}'), true);
   assert.equal(
@@ -2668,11 +2694,14 @@ function createInMemoryNotificationDispatchStore() {
         };
       }
 
+      const atOrOverMax = existing.attempt_count >= maxAttempts;
       const canReclaim =
-        (existing.attempt_count < maxAttempts &&
+        (!atOrOverMax &&
           (existing.status === 'retryable_failed' || leaseExpired)) ||
         (allowConfigErrorRetry === true && existing.status === 'config_error') ||
-        (allowExhaustedRetry === true && existing.status === 'exhausted');
+        (allowExhaustedRetry === true &&
+          (existing.status === 'exhausted' ||
+            (atOrOverMax && (existing.status === 'retryable_failed' || leaseExpired))));
 
       if (canReclaim) {
         const leaseToken = randomUUID();
@@ -2776,7 +2805,14 @@ function createFullRetryStore(params: {
         const isRetryable =
           row.status === 'retryable_failed' && row.attempt_count < maxAttempts;
         const isConfig = includeConfigErrors && row.status === 'config_error';
-        const isExhausted = includeExhausted && row.status === 'exhausted';
+        const isExhausted =
+          includeExhausted &&
+          (row.status === 'exhausted' ||
+            (row.attempt_count >= maxAttempts &&
+              (row.status === 'retryable_failed' ||
+                (row.status === 'processing' &&
+                  row.lease_expires_at !== null &&
+                  Date.parse(row.lease_expires_at) <= nowMs))));
         if (isExpired || isRetryable || isConfig || isExhausted) {
           ids.add(row.notification_id);
         }
@@ -2819,7 +2855,10 @@ function createFullRetryStore(params: {
 
     async countExhausted({ maxAttempts }) {
       const notifications = Array.from(params.dispatchRows.values()).filter(
-        (r) => r.status === 'exhausted'
+        (r) =>
+          r.status === 'exhausted' ||
+          ((r.status === 'retryable_failed' || r.status === 'processing') &&
+            r.attempt_count >= maxAttempts)
       ).length;
       const deviceAttempts = Array.from(params.attemptRows.values()).filter(
         (r) =>
@@ -3325,4 +3364,650 @@ test('FCM gap closure: pre-claim DB failure recovery, unprocessed cutoff, no-dev
     clearFcmAccessTokenCacheForTests();
   }
 });
+
+test('FCM surgical fixes: single-run manual recovery at attempt 8, scheduled cap enforcement, 12-device batching across runs, no resend of sent devices, concurrency, execution budget timeout, and zero secret leakage', async () => {
+  clearFcmAccessTokenCacheForTests();
+  const { json: serviceAccountJson, privateKey } = createFakeTestServiceAccountJson();
+  const ownerId = '77777777-7777-4777-8777-777777777777';
+  const enabledSinceIso = '2026-12-19T13:00:00.000Z';
+  const loggedLines: string[] = [];
+  const origLog = console.log;
+  const origWarn = console.warn;
+  const origError = console.error;
+  console.log = (...args: unknown[]) => loggedLines.push(args.join(' '));
+  console.warn = (...args: unknown[]) => loggedLines.push(args.join(' '));
+  console.error = (...args: unknown[]) => loggedLines.push(args.join(' '));
+
+  const allTokens: string[] = [];
+  const oauthSecret = 'oauth-surgical-secret-value';
+
+  try {
+    // 1. Expired 'processing' at attempt 8 reclaimed in ONE manual includeExhausted=true run
+    //    (while active unexpired 'processing' at attempt 8 stays protected),
+    //    and 2. Scheduled run (includeExhausted=false) CANNOT bypass attempt 8.
+    {
+      const expiredProcId = '88888888-aaaa-4aaa-8aaa-111111111111';
+      const activeProcId = '88888888-aaaa-4aaa-8aaa-222222222222';
+      const scheduledCapId = '88888888-aaaa-4aaa-8aaa-333333333333';
+      const { store: dispatchStore, rows: dispatchRows } =
+        createInMemoryNotificationDispatchStore();
+      const { store: attemptStore, rows: attemptRows } = createInMemoryAttemptStore();
+
+      const tokSent = 'tok-att8-already-sent';
+      const tokExpired = 'tok-att8-expired-dev';
+      const tokActive = 'tok-att8-active-dev';
+      const tokScheduled = 'tok-att8-sched-dev';
+      allTokens.push(tokSent, tokExpired, tokActive, tokScheduled);
+
+      const ownerNotifications = new Map([
+        [expiredProcId, { ownerUserId: ownerId, notificationId: expiredProcId, createdAt: '2026-12-19T13:01:00.000Z' }],
+        [activeProcId, { ownerUserId: ownerId, notificationId: activeProcId, createdAt: '2026-12-19T13:02:00.000Z' }],
+        [scheduledCapId, { ownerUserId: ownerId, notificationId: scheduledCapId, createdAt: '2026-12-19T13:03:00.000Z' }],
+      ]);
+
+      // Seed expired 'processing' at attempt 8
+      dispatchRows.set(expiredProcId, {
+        notification_id: expiredProcId,
+        status: 'processing',
+        attempt_count: 8,
+        last_attempt_at: '2026-12-19T13:05:00.000Z',
+        lease_expires_at: '2026-12-19T13:06:00.000Z',
+        lease_token: randomUUID(),
+        completed_at: null,
+        last_error_code: 'NETWORK_ERROR',
+      });
+      const tokSentHash = await hashDeviceTokenSha256(tokSent);
+      const tokExpiredHash = await hashDeviceTokenSha256(tokExpired);
+      attemptRows.set(`${expiredProcId}:${tokSentHash}`, {
+        notification_id: expiredProcId,
+        device_token_hash: tokSentHash,
+        status: 'sent',
+        attempt_count: 1,
+        last_attempt_at: '2026-12-19T13:01:10.000Z',
+        lease_expires_at: null,
+        lease_token: null,
+        sent_at: '2026-12-19T13:01:10.000Z',
+        last_error_code: null,
+      });
+      attemptRows.set(`${expiredProcId}:${tokExpiredHash}`, {
+        notification_id: expiredProcId,
+        device_token_hash: tokExpiredHash,
+        status: 'sending',
+        attempt_count: 8,
+        last_attempt_at: '2026-12-19T13:05:00.000Z',
+        lease_expires_at: '2026-12-19T13:06:00.000Z',
+        lease_token: randomUUID(),
+        sent_at: null,
+        last_error_code: 'NETWORK_ERROR',
+      });
+
+      // Seed active (unexpired) 'processing' at attempt 8 — must NOT be reclaimed even manually
+      dispatchRows.set(activeProcId, {
+        notification_id: activeProcId,
+        status: 'processing',
+        attempt_count: 8,
+        last_attempt_at: '2026-12-19T13:09:40.000Z',
+        lease_expires_at: '2026-12-19T13:10:40.000Z',
+        lease_token: randomUUID(),
+        completed_at: null,
+        last_error_code: null,
+      });
+
+      // Seed expired 'processing' at attempt 8 for scheduled rejection check
+      dispatchRows.set(scheduledCapId, {
+        notification_id: scheduledCapId,
+        status: 'processing',
+        attempt_count: 8,
+        last_attempt_at: '2026-12-19T13:05:00.000Z',
+        lease_expires_at: '2026-12-19T13:06:00.000Z',
+        lease_token: randomUUID(),
+        completed_at: null,
+        last_error_code: 'UNAVAILABLE',
+      });
+      const tokScheduledHash = await hashDeviceTokenSha256(tokScheduled);
+      attemptRows.set(`${scheduledCapId}:${tokScheduledHash}`, {
+        notification_id: scheduledCapId,
+        device_token_hash: tokScheduledHash,
+        status: 'retryable_failed',
+        attempt_count: 8,
+        last_attempt_at: '2026-12-19T13:05:00.000Z',
+        lease_expires_at: null,
+        lease_token: null,
+        sent_at: null,
+        last_error_code: 'UNAVAILABLE',
+      });
+
+      const retryStore = createFullRetryStore({
+        enabledSinceIso,
+        ownerNotifications,
+        dispatchRows,
+        attemptRows,
+      });
+
+      const sends: Record<string, number> = {};
+      const deviceStore: PushDevicesAdminStore = {
+        async listEnabledAndroidTokens(uid) {
+          assert.equal(uid, ownerId);
+          return { ok: true, tokens: [tokSent, tokExpired] };
+        },
+        async disableToken() {
+          return true;
+        },
+      };
+      const fakeFetch: typeof fetch = async (input, init) => {
+        if (String(input) === 'https://oauth2.googleapis.com/token') {
+          return new Response(
+            JSON.stringify({ access_token: oauthSecret, expires_in: 3600 }),
+            { status: 200 }
+          );
+        }
+        const tok = (JSON.parse(String(init?.body ?? '{}')) as { message: { token: string } })
+          .message.token;
+        sends[tok] = (sends[tok] ?? 0) + 1;
+        return new Response(JSON.stringify({ name: 'msg-recovered-once' }), { status: 200 });
+      };
+
+      // Scheduled sweep (includeExhausted: false) MUST NOT recover any of them
+      const scheduledSweep = await dispatchPendingFcmRetries(
+        {
+          store: deviceStore,
+          notificationDispatchStore: dispatchStore,
+          attemptStore,
+          retryStore,
+          maxAttempts: 8,
+          getServiceAccountJson: () => serviceAccountJson,
+          fetchImpl: fakeFetch,
+          now: () => new Date('2026-12-19T13:10:00.000Z'),
+        },
+        { includeExhausted: false }
+      );
+      assert.equal(scheduledSweep.scanned, 0);
+      assert.equal(scheduledSweep.exhaustedNotifications, 3);
+      assert.equal(sends[tokExpired] ?? 0, 0);
+      assert.equal(sends[tokScheduled] ?? 0, 0);
+      assert.equal(sends[tokSent] ?? 0, 0);
+
+      // Direct scheduled claim on scheduledCapId transitions it to 'exhausted' without sending
+      const scheduledDirect = await dispatchFcmForOwnerNotification(
+        {
+          store: {
+            async listEnabledAndroidTokens() {
+              return { ok: true, tokens: [tokScheduled] };
+            },
+            async disableToken() {
+              return true;
+            },
+          },
+          notificationDispatchStore: dispatchStore,
+          attemptStore,
+          maxAttempts: 8,
+          allowExhaustedRetry: false,
+          getServiceAccountJson: () => serviceAccountJson,
+          fetchImpl: fakeFetch,
+          now: () => new Date('2026-12-19T13:10:00.000Z'),
+        },
+        { ownerUserId: ownerId, notificationId: scheduledCapId }
+      );
+      assert.equal(scheduledDirect.skippedReason, 'notification_exhausted');
+      assert.equal(dispatchRows.get(scheduledCapId)?.status, 'exhausted');
+      assert.equal(sends[tokScheduled] ?? 0, 0);
+
+      // Active (unexpired) processing at attempt 8 stays protected even with allowExhaustedRetry=true
+      const activeDirect = await dispatchFcmForOwnerNotification(
+        {
+          store: {
+            async listEnabledAndroidTokens() {
+              return { ok: true, tokens: [tokActive] };
+            },
+            async disableToken() {
+              return true;
+            },
+          },
+          notificationDispatchStore: dispatchStore,
+          attemptStore,
+          maxAttempts: 8,
+          allowExhaustedRetry: true,
+          getServiceAccountJson: () => serviceAccountJson,
+          fetchImpl: fakeFetch,
+          now: () => new Date('2026-12-19T13:10:00.000Z'),
+        },
+        { ownerUserId: ownerId, notificationId: activeProcId }
+      );
+      assert.equal(activeDirect.skippedReason, 'notification_in_flight');
+      assert.equal(getFcmDispatchHttpStatus(activeDirect), 503);
+      assert.equal(sends[tokActive] ?? 0, 0);
+
+      // SINGLE manual run (includeExhausted: true) reclaims expiredProcId directly from expired 'processing'
+      // without requiring a first run to mark it 'exhausted', and skips already-'sent' tokSent!
+      const singleManual = await dispatchPendingFcmRetries(
+        {
+          store: {
+            async listEnabledAndroidTokens() {
+              return { ok: true, tokens: [tokSent, tokExpired] };
+            },
+            async disableToken() {
+              return true;
+            },
+          },
+          notificationDispatchStore: dispatchStore,
+          attemptStore,
+          retryStore: createFullRetryStore({
+            enabledSinceIso,
+            ownerNotifications: new Map([[expiredProcId, ownerNotifications.get(expiredProcId)!]]),
+            dispatchRows: new Map([[expiredProcId, dispatchRows.get(expiredProcId)!]]),
+            attemptRows: new Map(
+              Array.from(attemptRows.entries()).filter(
+                ([, row]) => row.notification_id === expiredProcId
+              )
+            ),
+          }),
+          maxAttempts: 8,
+          getServiceAccountJson: () => serviceAccountJson,
+          fetchImpl: fakeFetch,
+          now: () => new Date('2026-12-19T13:10:00.000Z'),
+        },
+        { includeExhausted: true }
+      );
+      assert.equal(singleManual.scanned, 1);
+      assert.equal(singleManual.succeeded, 1);
+      assert.equal(singleManual.httpStatus, 200);
+      assert.equal(dispatchRows.get(expiredProcId)?.status, 'completed');
+      assert.equal(dispatchRows.get(expiredProcId)?.attempt_count, 9);
+      assert.equal(sends[tokSent] ?? 0, 0, 'sent device must never be resent');
+      assert.equal(sends[tokExpired], 1, 'expired processing device at attempt 8 recovered in ONE run');
+    }
+
+    // 3. & 4. 12 devices processed across 3 runs (maxDevicesPerRun = 5)
+    //    Untouched devices are NOT pre-claimed, 0 lost, 'sent' and 'permanent_failed' never resent.
+    {
+      const batchNotifId = '99999999-aaaa-4aaa-8aaa-111111111111';
+      const tokens12 = Array.from({ length: 12 }, (_, idx) => `tok-batch12-dev-${idx + 1}`);
+      allTokens.push(...tokens12);
+      const permFailToken = tokens12[2]; // device 3 permanent failure
+
+      const { store: dispatchStore, rows: dispatchRows } =
+        createInMemoryNotificationDispatchStore();
+      const { store: attemptStore, rows: attemptRows } = createInMemoryAttemptStore();
+      const ownerNotifications = new Map([
+        [batchNotifId, { ownerUserId: ownerId, notificationId: batchNotifId, createdAt: '2026-12-19T14:00:00.000Z' }],
+      ]);
+      const retryStore = createFullRetryStore({
+        enabledSinceIso,
+        ownerNotifications,
+        dispatchRows,
+        attemptRows,
+      });
+
+      const sends: Record<string, number> = {};
+      const deviceStore: PushDevicesAdminStore = {
+        async listEnabledAndroidTokens() {
+          return { ok: true, tokens: tokens12 };
+        },
+        async disableToken() {
+          return true;
+        },
+      };
+      const fakeFetch: typeof fetch = async (input, init) => {
+        if (String(input) === 'https://oauth2.googleapis.com/token') {
+          return new Response(
+            JSON.stringify({ access_token: oauthSecret, expires_in: 3600 }),
+            { status: 200 }
+          );
+        }
+        const tok = (JSON.parse(String(init?.body ?? '{}')) as { message: { token: string } })
+          .message.token;
+        sends[tok] = (sends[tok] ?? 0) + 1;
+        if (tok === permFailToken) {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: 404,
+                status: 'NOT_FOUND',
+                details: [{ errorCode: 'UNREGISTERED' }],
+              },
+            }),
+            { status: 404 }
+          );
+        }
+        return new Response(JSON.stringify({ name: `msg-${tok}` }), { status: 200 });
+      };
+
+      // Run 1: attempts devices 1..5, leaves 6..12 untouched (NOT pre-claimed!)
+      const run1 = await dispatchFcmForOwnerNotification(
+        {
+          store: deviceStore,
+          notificationDispatchStore: dispatchStore,
+          attemptStore,
+          maxDevicesPerRun: DEFAULT_FCM_MAX_DEVICES_PER_RUN,
+          getServiceAccountJson: () => serviceAccountJson,
+          fetchImpl: fakeFetch,
+          now: () => new Date('2026-12-19T14:00:05.000Z'),
+        },
+        { ownerUserId: ownerId, notificationId: batchNotifId }
+      );
+      assert.equal(getFcmDispatchHttpStatus(run1), 503);
+      assert.equal(run1.attempted, 5);
+      assert.equal(run1.sent, 4);
+      assert.equal(run1.permanentFailed, 1);
+      assert.equal(run1.deferredDevices, 7);
+      assert.equal(attemptRows.size, 5, 'devices 6..12 must NOT be pre-claimed');
+      assert.equal(dispatchRows.get(batchNotifId)?.status, 'retryable_failed');
+      assert.equal(dispatchRows.get(batchNotifId)?.last_error_code, 'BATCH_BUDGET_REACHED');
+
+      // Run 2: skips 1..5, attempts 6..10, leaves 11..12 untouched
+      const run2 = await dispatchPendingFcmRetries({
+        store: deviceStore,
+        notificationDispatchStore: dispatchStore,
+        attemptStore,
+        retryStore,
+        maxDevicesPerRun: DEFAULT_FCM_MAX_DEVICES_PER_RUN,
+        getServiceAccountJson: () => serviceAccountJson,
+        fetchImpl: fakeFetch,
+        now: () => new Date('2026-12-19T14:05:00.000Z'),
+      });
+      assert.equal(run2.httpStatus, 503);
+      assert.equal(run2.retryable, 1);
+      assert.equal(run2.deferredNotifications, 0);
+      assert.equal(dispatchRows.get(batchNotifId)?.last_error_code, 'BATCH_BUDGET_REACHED');
+      assert.equal(attemptRows.size, 10, 'devices 11..12 must NOT be pre-claimed');
+
+      // Run 3: skips 1..10, sends 11..12, marks notification 'completed'
+      const run3 = await dispatchPendingFcmRetries({
+        store: deviceStore,
+        notificationDispatchStore: dispatchStore,
+        attemptStore,
+        retryStore,
+        maxDevicesPerRun: DEFAULT_FCM_MAX_DEVICES_PER_RUN,
+        getServiceAccountJson: () => serviceAccountJson,
+        fetchImpl: fakeFetch,
+        now: () => new Date('2026-12-19T14:10:00.000Z'),
+      });
+      assert.equal(run3.httpStatus, 200);
+      assert.equal(run3.succeeded, 1);
+      assert.equal(run3.deferredNotifications, 0);
+      assert.equal(dispatchRows.get(batchNotifId)?.status, 'completed');
+      for (const tok of tokens12) {
+        assert.equal(sends[tok], 1, `token ${tok} must be sent exactly once`);
+      }
+    }
+
+    // 5. Concurrent Webhook + Workflow on same notification -> strictly 1 run & 1 send
+    {
+      const concId = 'aaaaaaaa-bbbb-4bbb-8bbb-111111111111';
+      const tokConc = 'tok-concurrent-surgical';
+      allTokens.push(tokConc);
+
+      const { store: dispatchStore, rows: dispatchRows } =
+        createInMemoryNotificationDispatchStore();
+      const { store: attemptStore, rows: attemptRows } = createInMemoryAttemptStore();
+      const ownerNotifications = new Map([
+        [concId, { ownerUserId: ownerId, notificationId: concId, createdAt: '2026-12-19T15:00:00.000Z' }],
+      ]);
+      const retryStore = createFullRetryStore({
+        enabledSinceIso,
+        ownerNotifications,
+        dispatchRows,
+        attemptRows,
+      });
+
+      let sendCount = 0;
+      let releaseSend!: () => void;
+      const sendGate = new Promise<void>((resolve) => {
+        releaseSend = resolve;
+      });
+      let notifyStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        notifyStarted = resolve;
+      });
+
+      const deviceStore: PushDevicesAdminStore = {
+        async listEnabledAndroidTokens() {
+          return { ok: true, tokens: [tokConc] };
+        },
+        async disableToken() {
+          return true;
+        },
+      };
+      const fakeFetch: typeof fetch = async (input) => {
+        if (String(input) === 'https://oauth2.googleapis.com/token') {
+          return new Response(
+            JSON.stringify({ access_token: oauthSecret, expires_in: 3600 }),
+            { status: 200 }
+          );
+        }
+        sendCount += 1;
+        notifyStarted();
+        await sendGate;
+        return new Response(JSON.stringify({ name: 'msg-conc-once' }), { status: 200 });
+      };
+
+      const webhookPromise = dispatchFcmForOwnerNotification(
+        {
+          store: deviceStore,
+          notificationDispatchStore: dispatchStore,
+          attemptStore,
+          maxDevicesPerRun: DEFAULT_FCM_MAX_DEVICES_PER_RUN,
+          maxExecutionMs: DEFAULT_FCM_DISPATCH_BUDGET_MS,
+          getServiceAccountJson: () => serviceAccountJson,
+          fetchImpl: fakeFetch,
+          now: () => new Date('2026-12-19T15:00:05.000Z'),
+        },
+        { ownerUserId: ownerId, notificationId: concId }
+      );
+      await started;
+
+      const workflowResult = await dispatchPendingFcmRetries({
+        store: deviceStore,
+        notificationDispatchStore: dispatchStore,
+        attemptStore,
+        retryStore,
+        maxDevicesPerRun: DEFAULT_FCM_MAX_DEVICES_PER_RUN,
+        maxExecutionMs: DEFAULT_FCM_RETRY_BUDGET_MS,
+        getServiceAccountJson: () => serviceAccountJson,
+        fetchImpl: fakeFetch,
+        now: () => new Date('2026-12-19T15:00:06.000Z'),
+      });
+      assert.equal(workflowResult.scanned, 0);
+      assert.equal(sendCount, 1);
+
+      releaseSend();
+      const webhookResult = await webhookPromise;
+      assert.equal(getFcmDispatchHttpStatus(webhookResult), 200);
+      assert.equal(dispatchRows.get(concId)?.status, 'completed');
+      assert.equal(sendCount, 1);
+    }
+
+    // 6. Execution budget exhaustion (both pre-claim and post-OAuth/pre-send, plus batch-level)
+    //    never loses notifications and recovers cleanly in next run.
+    {
+      const budgetId = 'bbbbbbbb-cccc-4ccc-8ccc-111111111111';
+      const batchBudgetId1 = 'bbbbbbbb-cccc-4ccc-8ccc-222222222222';
+      const batchBudgetId2 = 'bbbbbbbb-cccc-4ccc-8ccc-333333333333';
+      const tokBudA = 'tok-budget-a';
+      const tokBudB = 'tok-budget-b';
+      const tokBatch1 = 'tok-batch-bud-1';
+      const tokBatch2 = 'tok-batch-bud-2';
+      allTokens.push(tokBudA, tokBudB, tokBatch1, tokBatch2);
+
+      // 6a. Post-OAuth budget expiry releases just-claimed device cleanly without sending
+      const { store: dispatchStore, rows: dispatchRows } =
+        createInMemoryNotificationDispatchStore();
+      const { store: attemptStore, rows: attemptRows } = createInMemoryAttemptStore();
+      let clockMs = 0;
+      let sendCount = 0;
+      clearFcmAccessTokenCacheForTests();
+      const postOauthFetch: typeof fetch = async (input) => {
+        if (String(input) === 'https://oauth2.googleapis.com/token') {
+          // Simulate slow OAuth fetch consuming entire execution budget
+          clockMs = 1500;
+          return new Response(
+            JSON.stringify({ access_token: oauthSecret, expires_in: 3600 }),
+            { status: 200 }
+          );
+        }
+        sendCount += 1;
+        return new Response(JSON.stringify({ name: 'msg-bud-ok' }), { status: 200 });
+      };
+      const budDeviceStore: PushDevicesAdminStore = {
+        async listEnabledAndroidTokens() {
+          return { ok: true, tokens: [tokBudA, tokBudB] };
+        },
+        async disableToken() {
+          return true;
+        },
+      };
+
+      const budgetHit = await dispatchFcmForOwnerNotification(
+        {
+          store: budDeviceStore,
+          notificationDispatchStore: dispatchStore,
+          attemptStore,
+          maxExecutionMs: 1200,
+          monotonicNowMs: () => clockMs,
+          getServiceAccountJson: () => serviceAccountJson,
+          fetchImpl: postOauthFetch,
+          now: () => new Date('2026-12-19T16:00:05.000Z'),
+        },
+        { ownerUserId: ownerId, notificationId: budgetId }
+      );
+      assert.equal(getFcmDispatchHttpStatus(budgetHit), 503);
+      assert.equal(budgetHit.budgetExhausted, true);
+      assert.equal(budgetHit.deferredDevices, 2);
+      assert.equal(sendCount, 0, 'must NOT start FCM POST after budget expired during OAuth');
+      const tokBudAHash = await hashDeviceTokenSha256(tokBudA);
+      const tokBudBHash = await hashDeviceTokenSha256(tokBudB);
+      assert.equal(
+        attemptRows.get(`${budgetId}:${tokBudAHash}`)?.status,
+        'retryable_failed'
+      );
+      assert.equal(
+        attemptRows.get(`${budgetId}:${tokBudAHash}`)?.last_error_code,
+        'BATCH_BUDGET_REACHED'
+      );
+      assert.equal(
+        attemptRows.has(`${budgetId}:${tokBudBHash}`),
+        false,
+        'untouched device must remain unclaimed'
+      );
+      assert.equal(dispatchRows.get(budgetId)?.status, 'retryable_failed');
+      assert.equal(dispatchRows.get(budgetId)?.last_error_code, 'BATCH_BUDGET_REACHED');
+
+      // Recovery run sends both devices and completes
+      clockMs = 0;
+      const recovered = await dispatchFcmForOwnerNotification(
+        {
+          store: budDeviceStore,
+          notificationDispatchStore: dispatchStore,
+          attemptStore,
+          maxExecutionMs: DEFAULT_FCM_DISPATCH_BUDGET_MS,
+          monotonicNowMs: () => clockMs,
+          getServiceAccountJson: () => serviceAccountJson,
+          fetchImpl: postOauthFetch,
+          now: () => new Date('2026-12-19T16:05:00.000Z'),
+        },
+        { ownerUserId: ownerId, notificationId: budgetId }
+      );
+      assert.equal(getFcmDispatchHttpStatus(recovered), 200);
+      assert.equal(recovered.sent, 2);
+      assert.equal(recovered.deferredDevices, 0);
+      assert.equal(dispatchRows.get(budgetId)?.status, 'completed');
+
+      // 6b. Batch-level budget exhaustion defers untouched notifications and recovers cleanly
+      const batchStore = createInMemoryNotificationDispatchStore();
+      const batchAttempts = createInMemoryAttemptStore();
+      const ownerNotifications = new Map([
+        [batchBudgetId1, { ownerUserId: ownerId, notificationId: batchBudgetId1, createdAt: '2026-12-19T16:10:00.000Z' }],
+        [batchBudgetId2, { ownerUserId: ownerId, notificationId: batchBudgetId2, createdAt: '2026-12-19T16:10:01.000Z' }],
+      ]);
+      const batchRetryStore = createFullRetryStore({
+        enabledSinceIso,
+        ownerNotifications,
+        dispatchRows: batchStore.rows,
+        attemptRows: batchAttempts.rows,
+      });
+
+      let batchClock = 0;
+      const batchSends: string[] = [];
+      const batchFetch: typeof fetch = async (input, init) => {
+        if (String(input) === 'https://oauth2.googleapis.com/token') {
+          return new Response(
+            JSON.stringify({ access_token: oauthSecret, expires_in: 3600 }),
+            { status: 200 }
+          );
+        }
+        const tok = (JSON.parse(String(init?.body ?? '{}')) as { message: { token: string } })
+          .message.token;
+        batchSends.push(tok);
+        batchClock += 1500; // exceed 1200ms batch budget after first notification
+        return new Response(JSON.stringify({ name: 'msg-batch' }), { status: 200 });
+      };
+      const twoNotifDevices: PushDevicesAdminStore = {
+        async listEnabledAndroidTokens() {
+          return { ok: true, tokens: [tokBatch1] };
+        },
+        async disableToken() {
+          return true;
+        },
+      };
+
+      const partialSweep = await dispatchPendingFcmRetries({
+        store: twoNotifDevices,
+        notificationDispatchStore: batchStore.store,
+        attemptStore: batchAttempts.store,
+        retryStore: batchRetryStore,
+        maxExecutionMs: 1200,
+        monotonicNowMs: () => batchClock,
+        getServiceAccountJson: () => serviceAccountJson,
+        fetchImpl: batchFetch,
+        now: () => new Date('2026-12-19T16:10:05.000Z'),
+      });
+      assert.equal(partialSweep.httpStatus, 503);
+      assert.equal(partialSweep.succeeded, 1);
+      assert.equal(partialSweep.deferredNotifications, 1);
+      assert.equal(partialSweep.budgetExhausted, true);
+      assert.equal(batchStore.rows.get(batchBudgetId1)?.status, 'completed');
+      assert.equal(batchStore.rows.has(batchBudgetId2), false, 'deferred notification untouched');
+
+      const finishSweep = await dispatchPendingFcmRetries({
+        store: twoNotifDevices,
+        notificationDispatchStore: batchStore.store,
+        attemptStore: batchAttempts.store,
+        retryStore: batchRetryStore,
+        maxExecutionMs: DEFAULT_FCM_RETRY_BUDGET_MS,
+        monotonicNowMs: () => 0,
+        getServiceAccountJson: () => serviceAccountJson,
+        fetchImpl: batchFetch,
+        now: () => new Date('2026-12-19T16:15:00.000Z'),
+      });
+      assert.equal(finishSweep.httpStatus, 200);
+      assert.equal(finishSweep.succeeded, 1);
+      assert.equal(finishSweep.deferredNotifications, 0);
+      assert.equal(batchStore.rows.get(batchBudgetId2)?.status, 'completed');
+      assert.equal(batchSends.length, 2);
+
+      // 7. Zero leakage of FCM tokens, OAuth tokens, or private keys in summaries/rows/logs
+      const serialized = JSON.stringify({
+        budgetHit,
+        recovered,
+        partialSweep,
+        finishSweep,
+        dispatchRows: Array.from(dispatchRows.values()),
+        attemptRows: Array.from(attemptRows.values()),
+        batchDispatchRows: Array.from(batchStore.rows.values()),
+        batchAttemptRows: Array.from(batchAttempts.rows.values()),
+      });
+      const allLogs = loggedLines.join('\n');
+      for (const secret of [...allTokens, oauthSecret, privateKey.slice(0, 40)]) {
+        assert.equal(serialized.includes(secret), false);
+        assert.equal(allLogs.includes(secret), false);
+      }
+    }
+  } finally {
+    console.log = origLog;
+    console.warn = origWarn;
+    console.error = origError;
+    clearFcmAccessTokenCacheForTests();
+  }
+});
+
 

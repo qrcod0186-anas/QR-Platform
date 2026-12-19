@@ -278,7 +278,7 @@ BEGIN
     );
   END IF;
 
-  -- Step B: Reclaim eligible row; transition to 'exhausted' if automatic retries hit max_attempts
+  -- Step B1: On automatic runs ONLY, transition retryable/expired rows at max_attempts to 'exhausted'
   UPDATE public.fcm_notification_dispatches AS d
   SET status = 'exhausted',
       lease_expires_at = NULL,
@@ -304,6 +304,10 @@ BEGIN
     );
   END IF;
 
+  -- Step B2: Claim eligible row.
+  -- Manual recovery (v_allow_exhausted_retry = true) can reclaim 'exhausted',
+  -- 'retryable_failed' (>= max_attempts), or expired 'processing' (>= max_attempts)
+  -- in a single run, while active (unexpired) 'processing' leases stay protected.
   UPDATE public.fcm_notification_dispatches AS d
   SET status = 'processing',
       attempt_count = d.attempt_count + 1,
@@ -321,7 +325,19 @@ BEGIN
         )
       )
       OR (v_allow_config_retry AND d.status = 'config_error')
-      OR (v_allow_exhausted_retry AND d.status = 'exhausted')
+      OR (
+        v_allow_exhausted_retry
+        AND (
+          d.status = 'exhausted'
+          OR (
+            d.attempt_count >= v_max_attempts
+            AND (
+              d.status = 'retryable_failed'
+              OR (d.status = 'processing' AND d.lease_expires_at <= v_now)
+            )
+          )
+        )
+      )
     )
   RETURNING d.status, d.attempt_count, d.lease_expires_at
   INTO v_status, v_attempt_count, v_existing_lease_expires_at;

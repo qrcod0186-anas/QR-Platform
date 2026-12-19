@@ -69,6 +69,8 @@ export interface FcmDispatchSummary {
   stateWriteFailures: number;
   tokenDisableFailures: number;
   disabledCount: number;
+  deferredDevices: number;
+  budgetExhausted: boolean;
   skippedReason?:
     | 'firebase_env_missing'
     | 'firebase_env_invalid'
@@ -242,6 +244,8 @@ export interface FcmRetryBatchSummary {
   exhausted: number;
   exhaustedNotifications: number;
   exhaustedDeviceAttempts: number;
+  deferredNotifications: number;
+  budgetExhausted: boolean;
   permanentOnly: number;
   skipped: number;
   missingNotifications: number;
@@ -260,6 +264,9 @@ export interface PushDevicesDeleteCleanupStore {
 export const DEFAULT_FCM_SEND_TIMEOUT_MS = 10_000;
 export const DEFAULT_FCM_RETRY_MAX_ATTEMPTS = 8;
 export const DEFAULT_FCM_RETRY_BATCH_LIMIT = 20;
+export const DEFAULT_FCM_MAX_DEVICES_PER_RUN = 5;
+export const DEFAULT_FCM_DISPATCH_BUDGET_MS = 35_000;
+export const DEFAULT_FCM_RETRY_BUDGET_MS = 35_000;
 
 export interface FcmDispatcherDeps {
   store: PushDevicesAdminStore;
@@ -269,10 +276,13 @@ export interface FcmDispatcherDeps {
   leaseSeconds?: number;
   maxAttempts?: number;
   sendTimeoutMs?: number;
+  maxDevicesPerRun?: number;
+  maxExecutionMs?: number;
   allowConfigErrorRetry?: boolean;
   allowExhaustedRetry?: boolean;
   fetchImpl?: typeof fetch;
   now?: () => Date;
+  monotonicNowMs?: () => number;
 }
 
 interface CachedAccessToken {
@@ -779,6 +789,7 @@ function finalizeDispatchOutcome(summary: FcmDispatchSummary): FcmDispatchOutcom
   }
   if (
     summary.retryableFailed > 0 ||
+    summary.deferredDevices > 0 ||
     summary.skippedInFlight > 0 ||
     summary.stateWriteFailures > 0 ||
     summary.tokenDisableFailures > 0
@@ -834,6 +845,19 @@ export async function dispatchFcmForOwnerNotification(
     Math.min(deps.maxAttempts ?? DEFAULT_FCM_RETRY_MAX_ATTEMPTS, 20)
   );
   const sendTimeoutMs = deps.sendTimeoutMs ?? DEFAULT_FCM_SEND_TIMEOUT_MS;
+  const maxDevicesPerRun = Math.max(
+    1,
+    Math.min(deps.maxDevicesPerRun ?? DEFAULT_FCM_MAX_DEVICES_PER_RUN, 50)
+  );
+  const maxExecutionMs =
+    deps.maxExecutionMs === undefined
+      ? DEFAULT_FCM_DISPATCH_BUDGET_MS
+      : Math.max(0, deps.maxExecutionMs);
+  const getElapsedClockMs = deps.monotonicNowMs ?? (() => Date.now());
+  const startedAtMs = getElapsedClockMs();
+  const deadlineMs =
+    maxExecutionMs > 0 ? startedAtMs + maxExecutionMs : Number.POSITIVE_INFINITY;
+  const minRemainingForSendMs = Math.min(1_000, Math.max(1, sendTimeoutMs));
   const allowConfigErrorRetry = Boolean(deps.allowConfigErrorRetry);
   const allowExhaustedRetry = Boolean(deps.allowExhaustedRetry);
   const safeNotificationId =
@@ -856,6 +880,8 @@ export async function dispatchFcmForOwnerNotification(
     stateWriteFailures: 0,
     tokenDisableFailures: 0,
     disabledCount: 0,
+    deferredDevices: 0,
+    budgetExhausted: false,
   };
 
   let dispatchLeaseToken: string | null = null;
@@ -906,6 +932,8 @@ export async function dispatchFcmForOwnerNotification(
         errorCode = 'STATE_WRITE_FAILED';
       } else if (summary.tokenDisableFailures > 0) {
         errorCode = 'TOKEN_DISABLE_FAILED';
+      } else if (summary.deferredDevices > 0) {
+        errorCode = 'BATCH_BUDGET_REACHED';
       } else if (summary.skippedInFlight > 0) {
         errorCode = 'IN_FLIGHT_DEVICES';
       } else {
@@ -989,15 +1017,17 @@ export async function dispatchFcmForOwnerNotification(
 
   const fetchWithTimeout = async (
     url: string,
-    init: RequestInit
+    init: RequestInit,
+    overrideTimeoutMs?: number
   ): Promise<Response> => {
-    if (sendTimeoutMs <= 0 || typeof AbortController === 'undefined') {
+    const effectiveTimeoutMs = overrideTimeoutMs ?? sendTimeoutMs;
+    if (effectiveTimeoutMs <= 0 || typeof AbortController === 'undefined') {
       return fetchImpl(url, init);
     }
     const controller = new AbortController();
     const timer = setTimeout(() => {
       controller.abort();
-    }, sendTimeoutMs);
+    }, effectiveTimeoutMs);
     try {
       return await fetchImpl(url, {
         ...init,
@@ -1091,11 +1121,25 @@ export async function dispatchFcmForOwnerNotification(
     let oauthAttempted = false;
 
     // Claim each device JUST BEFORE sending so:
-    //   1. If a worker crashes mid-batch, later untouched devices are NOT left stuck
-    //      holding an unused 60s lease — retries pick them up immediately.
+    //   1. If a worker crashes mid-batch OR hits the per-run device/time budget,
+    //      later untouched devices are NOT left stuck holding unused 60s leases —
+    //      the next retry pass picks them up immediately.
     //   2. If OAuth fails on the first device, later devices are NOT bumped in attempt_count.
     //   3. Concurrent workers still serialize strictly per (notification_id, sha256(token)).
-    for (const deviceToken of uniqueTokens) {
+    for (let tokenIndex = 0; tokenIndex < uniqueTokens.length; tokenIndex += 1) {
+      const remainingMs = deadlineMs - getElapsedClockMs();
+      if (
+        summary.attempted >= maxDevicesPerRun ||
+        (maxExecutionMs > 0 && remainingMs < minRemainingForSendMs)
+      ) {
+        summary.deferredDevices = uniqueTokens.length - tokenIndex;
+        if (maxExecutionMs > 0 && remainingMs < minRemainingForSendMs) {
+          summary.budgetExhausted = true;
+        }
+        break;
+      }
+
+      const deviceToken = uniqueTokens[tokenIndex];
       let device: ClaimedDevice = {
         deviceToken,
         deviceTokenHash: null,
@@ -1164,17 +1208,35 @@ export async function dispatchFcmForOwnerNotification(
         return summary;
       }
 
+      const remainingForRequestMs = deadlineMs - getElapsedClockMs();
+      if (maxExecutionMs > 0 && remainingForRequestMs < minRemainingForSendMs) {
+        // Release the just-claimed device cleanly without sending or leaving a 60s stuck lease
+        await recordCompletion(device, 'retryable_failed', 'BATCH_BUDGET_REACHED');
+        summary.deferredDevices = uniqueTokens.length - tokenIndex;
+        summary.budgetExhausted = true;
+        break;
+      }
+
+      const clampedSendTimeoutMs =
+        maxExecutionMs > 0
+          ? Math.max(1, Math.min(sendTimeoutMs, Math.floor(remainingForRequestMs)))
+          : sendTimeoutMs;
+
       summary.attempted += 1;
       try {
         const payload = buildSafeFcmMessagePayload(device.deviceToken, input);
-        const res = await fetchWithTimeout(endpoint, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': 'application/json',
+        const res = await fetchWithTimeout(
+          endpoint,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(payload),
           },
-          body: JSON.stringify(payload),
-        });
+          clampedSendTimeoutMs
+        );
 
         if (res.ok) {
           summary.sent += 1;
@@ -1256,6 +1318,8 @@ export async function dispatchPendingFcmRetries(
   options?: {
     limit?: number;
     maxAttempts?: number;
+    maxExecutionMs?: number;
+    maxDevicesPerRun?: number;
     includeConfigErrors?: boolean;
     includeExhausted?: boolean;
   }
@@ -1270,6 +1334,25 @@ export async function dispatchPendingFcmRetries(
     1,
     Math.min(options?.maxAttempts ?? DEFAULT_FCM_RETRY_MAX_ATTEMPTS, 20)
   );
+  const maxDevicesPerRun = Math.max(
+    1,
+    Math.min(
+      options?.maxDevicesPerRun ?? deps.maxDevicesPerRun ?? DEFAULT_FCM_MAX_DEVICES_PER_RUN,
+      50
+    )
+  );
+  const maxExecutionMs =
+    options?.maxExecutionMs !== undefined
+      ? Math.max(0, options.maxExecutionMs)
+      : deps.maxExecutionMs !== undefined
+        ? Math.max(0, deps.maxExecutionMs)
+        : DEFAULT_FCM_RETRY_BUDGET_MS;
+  const getElapsedClockMs = deps.monotonicNowMs ?? (() => Date.now());
+  const batchStartMs = getElapsedClockMs();
+  const batchDeadlineMs =
+    maxExecutionMs > 0 ? batchStartMs + maxExecutionMs : Number.POSITIVE_INFINITY;
+  const sendTimeoutMs = deps.sendTimeoutMs ?? DEFAULT_FCM_SEND_TIMEOUT_MS;
+  const minRemainingForNotificationMs = Math.min(1_000, Math.max(1, sendTimeoutMs));
   const includeConfigErrors = Boolean(options?.includeConfigErrors);
   const includeExhausted = Boolean(options?.includeExhausted);
 
@@ -1284,6 +1367,8 @@ export async function dispatchPendingFcmRetries(
     exhausted: 0,
     exhaustedNotifications: 0,
     exhaustedDeviceAttempts: 0,
+    deferredNotifications: 0,
+    budgetExhausted: false,
     permanentOnly: 0,
     skipped: 0,
     missingNotifications: 0,
@@ -1322,7 +1407,15 @@ export async function dispatchPendingFcmRetries(
 
   batch.scanned = uniqueIds.length;
 
-  for (const notificationId of uniqueIds) {
+  for (let i = 0; i < uniqueIds.length; i += 1) {
+    const remainingBatchMs = batchDeadlineMs - getElapsedClockMs();
+    if (maxExecutionMs > 0 && remainingBatchMs < minRemainingForNotificationMs) {
+      batch.deferredNotifications = uniqueIds.length - i;
+      batch.budgetExhausted = true;
+      break;
+    }
+
+    const notificationId = uniqueIds[i];
     let notifRes:
       | { ok: true; notification: FcmNotificationInput | null }
       | { ok: false };
@@ -1347,6 +1440,8 @@ export async function dispatchPendingFcmRetries(
       {
         ...deps,
         maxAttempts,
+        maxDevicesPerRun,
+        maxExecutionMs: maxExecutionMs > 0 ? Math.max(0, remainingBatchMs) : 0,
         allowConfigErrorRetry: includeConfigErrors,
         allowExhaustedRetry: includeExhausted,
       },
@@ -1355,6 +1450,10 @@ export async function dispatchPendingFcmRetries(
         notificationId,
       }
     );
+
+    if (summary.budgetExhausted) {
+      batch.budgetExhausted = true;
+    }
 
     const status = getFcmDispatchHttpStatus(summary);
     if (status === 500) {
@@ -1384,7 +1483,7 @@ export async function dispatchPendingFcmRetries(
     }
   }
 
-  if (batch.retryable > 0) {
+  if (batch.retryable > 0 || batch.deferredNotifications > 0) {
     batch.httpStatus = 503;
     batch.ok = false;
   } else if (batch.configErrors > 0) {

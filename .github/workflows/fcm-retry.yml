@@ -69,7 +69,7 @@ jobs:
 
           echo "FCM retry sweep finished with HTTP status: ${HTTP_STATUS}"
           if command -v jq >/dev/null 2>&1 && jq -e 'type == "object"' "${RESPONSE_FILE}" >/dev/null 2>&1; then
-            jq -r '"scanned=\(.scanned // 0 | tonumber) processed=\(.processed // 0 | tonumber) succeeded=\(.succeeded // 0 | tonumber) retryable=\(.retryable // 0 | tonumber) config_errors=\(.config_errors // 0 | tonumber) exhausted=\(.exhausted // 0 | tonumber) exhausted_notifications=\(.exhausted_notifications // 0 | tonumber) exhausted_device_attempts=\(.exhausted_device_attempts // 0 | tonumber)"' "${RESPONSE_FILE}" || true
+            jq -r '"scanned=\(.scanned // 0 | tonumber) processed=\(.processed // 0 | tonumber) succeeded=\(.succeeded // 0 | tonumber) retryable=\(.retryable // 0 | tonumber) config_errors=\(.config_errors // 0 | tonumber) exhausted=\(.exhausted // 0 | tonumber) exhausted_notifications=\(.exhausted_notifications // 0 | tonumber) exhausted_device_attempts=\(.exhausted_device_attempts // 0 | tonumber) deferred_notifications=\(.deferred_notifications // 0 | tonumber) budget_exhausted=\(if .budget_exhausted then 1 else 0 end)"' "${RESPONSE_FILE}" || true
           fi
 
           if [ "${HTTP_STATUS}" -ne 200 ]; then
