@@ -520,11 +520,21 @@ BEGIN
     RAISE EXCEPTION 'Post-check failed: anon/authenticated must NOT have privileges on FCM dispatch tables.';
   END IF;
 
-  IF pg_catalog.has_table_privilege('service_role', 'public.fcm_notification_dispatches', 'DELETE')
+  IF NOT pg_catalog.has_table_privilege('service_role', 'public.fcm_notification_dispatches', 'SELECT')
+     OR NOT pg_catalog.has_table_privilege('service_role', 'public.fcm_notification_dispatches', 'INSERT')
+     OR NOT pg_catalog.has_table_privilege('service_role', 'public.fcm_notification_dispatches', 'UPDATE')
+     OR pg_catalog.has_table_privilege('service_role', 'public.fcm_notification_dispatches', 'DELETE')
+     OR pg_catalog.has_table_privilege('service_role', 'public.fcm_notification_dispatches', 'TRUNCATE')
+     OR pg_catalog.has_table_privilege('service_role', 'public.fcm_notification_dispatches', 'REFERENCES')
+     OR pg_catalog.has_table_privilege('service_role', 'public.fcm_notification_dispatches', 'TRIGGER')
+     OR NOT pg_catalog.has_table_privilege('service_role', 'public.fcm_dispatch_state', 'SELECT')
      OR pg_catalog.has_table_privilege('service_role', 'public.fcm_dispatch_state', 'INSERT')
      OR pg_catalog.has_table_privilege('service_role', 'public.fcm_dispatch_state', 'UPDATE')
-     OR pg_catalog.has_table_privilege('service_role', 'public.fcm_dispatch_state', 'DELETE') THEN
-    RAISE EXCEPTION 'Post-check failed: service_role has excessive privileges on FCM dispatch tables.';
+     OR pg_catalog.has_table_privilege('service_role', 'public.fcm_dispatch_state', 'DELETE')
+     OR pg_catalog.has_table_privilege('service_role', 'public.fcm_dispatch_state', 'TRUNCATE')
+     OR pg_catalog.has_table_privilege('service_role', 'public.fcm_dispatch_state', 'REFERENCES')
+     OR pg_catalog.has_table_privilege('service_role', 'public.fcm_dispatch_state', 'TRIGGER') THEN
+    RAISE EXCEPTION 'Post-check failed: service_role privileges on FCM dispatch tables do not match the strict minimum.';
   END IF;
 
   IF pg_catalog.has_function_privilege('anon', v_list_proc, 'EXECUTE')
