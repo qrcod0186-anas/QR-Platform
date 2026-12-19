@@ -6,8 +6,10 @@ import type {
   CardTypeId,
   CarAlertVisitorDisplayCode,
   CarAlertVisitorSummary,
+  CarCardVisitorBlock,
   CarVehicleProfileInput,
   CarVisitorAlert,
+  LiftCarVisitorBlockResult,
   QrCard,
   SubmitCarVisitorReportInput,
 } from './card.types';
@@ -147,6 +149,12 @@ export interface DatabaseServicePort {
   blockCarVisitorByCardOwner(
     input: BlockCarVisitorInput
   ): Promise<ServiceResult<void>>;
+  fetchMyActiveCarVisitorBlocks(
+    cardId?: string
+  ): Promise<ServiceResult<CarCardVisitorBlock[]>>;
+  liftCarVisitorBlock(
+    blockId: string
+  ): Promise<ServiceResult<LiftCarVisitorBlockResult>>;
 }
 
 export type CameraAvailability =

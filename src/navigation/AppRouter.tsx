@@ -12,6 +12,7 @@ import { useNavigation } from '../hooks/useNavigation';
 import { useNotifications } from '../hooks/useNotifications';
 import { AppShellLayout } from '../layouts/AppShellLayout';
 import { AuthLayout } from '../layouts/AuthLayout';
+import { BlockedVisitorsPage } from '../pages/account/BlockedVisitorsPage';
 import { NotificationsPage } from '../pages/account/NotificationsPage';
 import { ProfilePage } from '../pages/account/ProfilePage';
 import { SettingsPage } from '../pages/account/SettingsPage';
@@ -221,7 +222,9 @@ export const AppRouter: React.FC = () => {
       currentRoute={activeAppRoute}
       userName={user.fullName}
       unreadNotificationsCount={unreadNotificationsCount}
-      showBackButton={activeAppRoute === 'card_details'}
+      showBackButton={
+        activeAppRoute === 'card_details' || activeAppRoute === 'blocked_visitors'
+      }
       onBack={goBack}
       onNavigate={handleNavigateApp}
       onSignOut={() => void handleSignOut()}
@@ -278,6 +281,14 @@ export const AppRouter: React.FC = () => {
           onReload={reloadNotifications}
           onMarkAsRead={markAsRead}
           onMarkAllAsRead={markAllAsRead}
+          onOpenCardDetails={openCardDetails}
+        />
+      )}
+
+      {activeAppRoute === 'blocked_visitors' && (
+        <BlockedVisitorsPage
+          cards={cards}
+          onNavigate={handleNavigateApp}
           onOpenCardDetails={openCardDetails}
         />
       )}

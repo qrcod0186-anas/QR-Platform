@@ -6,9 +6,11 @@ import type {
   CardStatus,
   CarAlertVisitorDisplayCode,
   CarAlertVisitorSummary,
+  CarCardVisitorBlock,
   CarVehicleProfileInput,
   CarVisitorAlert,
   CarVisitorReportCategory,
+  LiftCarVisitorBlockResult,
   QrCard,
   SubmitCarVisitorReportInput,
   VehicleProfile,
@@ -2100,6 +2102,257 @@ export async function executeBlockCarVisitorByCardOwner(
 }
 
 /**
+ * Extracts strictly display-safe fields from `list_my_active_car_visitor_blocks`.
+ * Never reads or propagates visitor_key_hash, network_hash, device_metadata,
+ * lifted_by_admin_id, or any global block fields.
+ */
+export function normalizeCarCardVisitorBlockRow(
+  raw: unknown,
+  expectedCardId?: string
+): CarCardVisitorBlock | null {
+  if (!isPlainRecord(raw)) {
+    return null;
+  }
+
+  const blockId = asNonEmptyString(raw.block_id) ?? asNonEmptyString(raw.id);
+  const cardId = asNonEmptyString(raw.card_id);
+  const visitorDeviceId = asNonEmptyString(raw.visitor_device_id);
+  const rawStatus = (asNonEmptyString(raw.status) ?? '').toLowerCase();
+  const createdAt = asNonEmptyString(raw.created_at);
+
+  if (!blockId || !cardId || !visitorDeviceId || !createdAt) {
+    return null;
+  }
+
+  if (expectedCardId && cardId !== expectedCardId) {
+    return null;
+  }
+
+  if (rawStatus !== 'active' && rawStatus !== 'lifted') {
+    return null;
+  }
+
+  const displayCodeRaw = asNonEmptyString(raw.display_code);
+  let displayCode: string | null = null;
+  if (displayCodeRaw) {
+    const normalized = displayCodeRaw.toUpperCase();
+    if (CAR_VISITOR_DISPLAY_CODE_REGEX.test(normalized)) {
+      displayCode = normalized;
+    }
+  }
+
+  return {
+    blockId,
+    cardId,
+    visitorDeviceId,
+    displayCode,
+    reason: asNullableString(raw.reason),
+    status: rawStatus,
+    createdAt,
+  };
+}
+
+/**
+ * Lists active local per-card visitor blocks owned by the authenticated user
+ * via `list_my_active_car_visitor_blocks(p_card_id)`.
+ * Never uses admin RPCs and never reads global block tables.
+ */
+export async function executeFetchMyActiveCarVisitorBlocks(
+  client: DatabaseRpcClientLike | null,
+  cardId?: string
+): Promise<ServiceResult<CarCardVisitorBlock[]>> {
+  const normalizedCardId = cardId ? cardId.trim() : '';
+
+  const authCheck = await ensureAuthenticatedRpcClient(client);
+  if (!authCheck.ok || !client) {
+    return {
+      ok: false,
+      errorCode: authCheck.errorCode,
+      message: authCheck.message,
+    };
+  }
+
+  try {
+    const { data, error } = await client.rpc('list_my_active_car_visitor_blocks', {
+      p_card_id: normalizedCardId.length > 0 ? normalizedCardId : null,
+    });
+
+    if (error) {
+      const code = (error.code ?? '').toUpperCase();
+      const message = (error.message ?? '').toLowerCase();
+
+      if (
+        code === 'PGRST202' ||
+        code === '42883' ||
+        message.includes('could not find the function') ||
+        (message.includes('function') && message.includes('does not exist'))
+      ) {
+        return {
+          ok: false,
+          errorCode: 'MIGRATION_REQUIRED',
+          message:
+            'دالة جلب الزوار المحظورين (list_my_active_car_visitor_blocks) غير متاحة بعد على قاعدة البيانات. يرجى تطبيق ملف Migration المخصّص أولًا.',
+        };
+      }
+
+      const mapped = mapRpcError(
+        error.code,
+        error.message,
+        'جلب قائمة الزوار المحظورين محليًا'
+      );
+      return {
+        ok: false,
+        errorCode: mapped.errorCode,
+        message: mapped.message,
+      };
+    }
+
+    const rows = Array.isArray(data) ? data : data ? [data] : [];
+    const blocks: CarCardVisitorBlock[] = [];
+    for (const row of rows) {
+      const parsed = normalizeCarCardVisitorBlockRow(
+        row,
+        normalizedCardId.length > 0 ? normalizedCardId : undefined
+      );
+      if (parsed && parsed.status === 'active') {
+        blocks.push(parsed);
+      }
+    }
+
+    blocks.sort(
+      (a, b) => parseTimestampMsSafe(b.createdAt) - parseTimestampMsSafe(a.createdAt)
+    );
+
+    return {
+      ok: true,
+      data: blocks,
+      message:
+        blocks.length === 0
+          ? 'لا يوجد زوار محظورون حاليًا.'
+          : 'تم جلب قائمة الزوار المحظورين محليًا بنجاح.',
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    return {
+      ok: false,
+      errorCode: isNetworkErrorMessage(msg) ? 'NETWORK_ERROR' : 'RPC_ERROR',
+      message: 'تعذر الاتصال بالخادم أثناء جلب حالة الحظر المحلية.',
+    };
+  }
+}
+
+/**
+ * Lifts a SINGLE active local per-card visitor block via
+ * `lift_car_visitor_block_by_card_owner(p_block_id)`.
+ * Never affects other cards or global blocks, and never sets `lifted_by_admin_id`.
+ */
+export async function executeLiftCarVisitorBlock(
+  client: DatabaseRpcClientLike | null,
+  blockId: string
+): Promise<ServiceResult<LiftCarVisitorBlockResult>> {
+  const normalizedBlockId = blockId.trim();
+  if (!normalizedBlockId) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: 'معرّف سجل الحظر مطلوب لفك الحظر المحلي.',
+    };
+  }
+
+  const authCheck = await ensureAuthenticatedRpcClient(client);
+  if (!authCheck.ok || !client) {
+    return {
+      ok: false,
+      errorCode: authCheck.errorCode,
+      message: authCheck.message,
+    };
+  }
+
+  try {
+    const { data, error } = await client.rpc('lift_car_visitor_block_by_card_owner', {
+      p_block_id: normalizedBlockId,
+    });
+
+    if (error) {
+      const code = (error.code ?? '').toUpperCase();
+      const message = (error.message ?? '').toLowerCase();
+
+      if (
+        code === 'PGRST202' ||
+        code === '42883' ||
+        message.includes('could not find the function') ||
+        (message.includes('function') && message.includes('does not exist'))
+      ) {
+        return {
+          ok: false,
+          errorCode: 'MIGRATION_REQUIRED',
+          message:
+            'دالة فك الحظر المحلي (lift_car_visitor_block_by_card_owner) غير متاحة بعد على قاعدة البيانات. يرجى تطبيق ملف Migration المخصّص أولًا.',
+        };
+      }
+
+      const mapped = mapRpcError(error.code, error.message, 'فك الحظر المحلي عن الزائر');
+      return {
+        ok: false,
+        errorCode: mapped.errorCode,
+        message: mapped.message,
+      };
+    }
+
+    const unwrapped = unwrapRpcPayload(data);
+    if (!unwrapped) {
+      return {
+        ok: false,
+        errorCode: 'RPC_INVALID_RESPONSE',
+        message: 'لم يؤكد الخادم تحديث حالة فك الحظر المحلي.',
+      };
+    }
+
+    const payloadError = extractFailureFromPayload(unwrapped, 'فك الحظر المحلي عن الزائر');
+    if (payloadError) {
+      return {
+        ok: false,
+        errorCode: payloadError.errorCode,
+        message: payloadError.message,
+      };
+    }
+
+    const returnedBlockId = asNonEmptyString(unwrapped.block_id) ?? normalizedBlockId;
+    const cardId = asNonEmptyString(unwrapped.card_id);
+    const visitorDeviceId = asNonEmptyString(unwrapped.visitor_device_id);
+    const status = (asNonEmptyString(unwrapped.status) ?? '').toLowerCase();
+    const liftedAt = asNonEmptyString(unwrapped.lifted_at);
+
+    if (!cardId || !visitorDeviceId || status !== 'lifted' || !liftedAt) {
+      return {
+        ok: false,
+        errorCode: 'RPC_INVALID_RESPONSE',
+        message: 'استجابة الخادم لفك الحظر المحلي غير مكتملة.',
+      };
+    }
+
+    return {
+      ok: true,
+      data: {
+        blockId: returnedBlockId,
+        cardId,
+        visitorDeviceId,
+        status: 'lifted',
+        liftedAt,
+      },
+      message: 'تم فك الحظر المحلي عن هذا الكارت فقط بنجاح.',
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    return {
+      ok: false,
+      errorCode: isNetworkErrorMessage(msg) ? 'NETWORK_ERROR' : 'RPC_ERROR',
+      message: 'تعذر الاتصال بالخادم أثناء فك الحظر المحلي.',
+    };
+  }
+}
+
+/**
  * Supabase Database Repository (`get_my_cards`, reservation, activation, lifecycle RPCs,
  * owner-scoped `qr_card_notification_preferences`, and car visitor management RPCs).
  * Never queries protected card tables (`qr_cards`, `card_activations`, `services`) directly.
@@ -2427,6 +2680,24 @@ class SupabaseDatabaseService implements DatabaseServicePort {
     return executeBlockCarVisitorByCardOwner(
       supabase as unknown as DatabaseRpcClientLike | null,
       input
+    );
+  }
+
+  async fetchMyActiveCarVisitorBlocks(
+    cardId?: string
+  ): Promise<ServiceResult<CarCardVisitorBlock[]>> {
+    return executeFetchMyActiveCarVisitorBlocks(
+      supabase as unknown as DatabaseRpcClientLike | null,
+      cardId
+    );
+  }
+
+  async liftCarVisitorBlock(
+    blockId: string
+  ): Promise<ServiceResult<LiftCarVisitorBlockResult>> {
+    return executeLiftCarVisitorBlock(
+      supabase as unknown as DatabaseRpcClientLike | null,
+      blockId
     );
   }
 }

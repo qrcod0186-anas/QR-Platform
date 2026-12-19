@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   ArrowLeft,
+  Ban,
   Bell,
   CreditCard,
   Monitor,
@@ -153,7 +154,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   return (
     <div className="space-y-6">
       {/* Notifications & Profile Shortcuts moved into Settings */}
-      <section aria-label="اختصارات الحساب والإشعارات" className="grid gap-3 sm:grid-cols-2">
+      <section aria-label="اختصارات الحساب والإشعارات" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <SurfaceCard
           padding="sm"
           className="flex items-center justify-between gap-3 cursor-pointer transition-colors hover:border-[#D4AF37]/50"
@@ -179,6 +180,23 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           ) : (
             <ArrowLeft className="h-4 w-4 text-[#D4AF37]" aria-hidden="true" />
           )}
+        </SurfaceCard>
+
+        <SurfaceCard
+          padding="sm"
+          className="flex items-center justify-between gap-3 cursor-pointer transition-colors hover:border-[#D4AF37]/50"
+          onClick={() => onNavigate('blocked_visitors')}
+        >
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-rose-500/35 bg-rose-500/15 text-rose-200">
+              <Ban className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <div>
+              <p className="text-sm font-bold text-[#F5F0E1]">الزوار المحظورون</p>
+              <p className="text-xs text-[#A69E88]">إدارة وفك الحظر المحلي على كروتك</p>
+            </div>
+          </div>
+          <ArrowLeft className="h-4 w-4 text-[#D4AF37]" aria-hidden="true" />
         </SurfaceCard>
 
         <SurfaceCard

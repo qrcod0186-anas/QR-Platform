@@ -157,3 +157,21 @@ export interface BlockCarVisitorInput {
   reason?: string;
 }
 
+export interface CarCardVisitorBlock {
+  blockId: string;
+  cardId: string;
+  visitorDeviceId: string;
+  displayCode: string | null;
+  reason: string | null;
+  status: 'active' | 'lifted';
+  createdAt: string;
+}
+
+export interface LiftCarVisitorBlockResult {
+  blockId: string;
+  cardId: string;
+  visitorDeviceId: string;
+  status: 'lifted';
+  liftedAt: string;
+}
+

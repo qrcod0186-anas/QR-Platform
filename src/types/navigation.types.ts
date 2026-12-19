@@ -6,6 +6,7 @@ export type AppRoute =
   | 'card_details'
   | 'add_card'
   | 'notifications'
+  | 'blocked_visitors'
   | 'profile'
   | 'settings';
 

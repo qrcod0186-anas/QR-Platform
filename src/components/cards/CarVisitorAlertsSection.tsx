@@ -17,6 +17,7 @@ import {
 } from '../../services/database/databaseService';
 import type {
   CarAlertVisitorSummary,
+  CarCardVisitorBlock,
   CarVisitorAlert,
   CarVisitorReportCategory,
 } from '../../types/card.types';
@@ -120,7 +121,13 @@ export const CarVisitorAlertsSection: React.FC<CarVisitorAlertsSectionProps> = (
   // Keyed strictly by exact visitorDeviceId (one summary fetch per visitor group)
   const [visitorMap, setVisitorMap] = useState<Record<string, VisitorSummaryEntry>>({});
   const [expandedVisitorIds, setExpandedVisitorIds] = useState<Record<string, boolean>>({});
-  const [blockedVisitorIds, setBlockedVisitorIds] = useState<Record<string, boolean>>({});
+  const [activeBlockByVisitorId, setActiveBlockByVisitorId] = useState<
+    Record<string, CarCardVisitorBlock>
+  >({});
+  const [blockStatusState, setBlockStatusState] = useState<'loading' | 'ready' | 'error'>(
+    'loading'
+  );
+  const [blockStatusError, setBlockStatusError] = useState<string | null>(null);
   const [sectionFeedback, setSectionFeedback] = useState<{
     type: 'success' | 'error' | 'warning';
     title: string;
@@ -237,35 +244,71 @@ export const CarVisitorAlertsSection: React.FC<CarVisitorAlertsSectionProps> = (
     []
   );
 
+  const loadActiveBlocks = useCallback(async (targetCardId: string) => {
+    setBlockStatusState('loading');
+    setBlockStatusError(null);
+
+    const blocksRes = await databaseService.fetchMyActiveCarVisitorBlocks(targetCardId);
+    if (activeCardIdRef.current !== targetCardId) {
+      return false;
+    }
+
+    if (!blocksRes.ok) {
+      setActiveBlockByVisitorId({});
+      setBlockStatusError(
+        blocksRes.message ||
+          'تعذر التحقق من حالة الحظر الحالية من قاعدة البيانات. لن يُفترض أن الزائر غير محظور.'
+      );
+      setBlockStatusState('error');
+      return false;
+    }
+
+    const nextMap: Record<string, CarCardVisitorBlock> = {};
+    for (const block of blocksRes.data ?? []) {
+      if (block.cardId === targetCardId && block.status === 'active') {
+        nextMap[block.visitorDeviceId] = block;
+      }
+    }
+    setActiveBlockByVisitorId(nextMap);
+    setBlockStatusState('ready');
+    return true;
+  }, []);
+
   const loadAlerts = useCallback(async () => {
     const targetCardId = cardId;
     setViewState('loading');
     setLoadError(null);
 
-    const res = await databaseService.fetchCarVisitorAlerts(targetCardId);
+    const [alertsRes] = await Promise.all([
+      databaseService.fetchCarVisitorAlerts(targetCardId),
+      loadActiveBlocks(targetCardId),
+    ]);
+
     if (activeCardIdRef.current !== targetCardId) {
       return;
     }
 
-    if (!res.ok) {
+    if (!alertsRes.ok) {
       setAlerts([]);
       setVisitorMap({});
-      setLoadError(res.message);
+      setLoadError(alertsRes.message);
       setViewState('error');
       return;
     }
 
-    const nextAlerts = res.data ?? [];
+    const nextAlerts = alertsRes.data ?? [];
     setAlerts(nextAlerts);
     setViewState(nextAlerts.length === 0 ? 'empty' : 'ready');
 
     const groups = groupCarVisitorAlerts(nextAlerts);
     await loadVisitorSummaries(targetCardId, groups);
-  }, [cardId, loadVisitorSummaries]);
+  }, [cardId, loadActiveBlocks, loadVisitorSummaries]);
 
   useEffect(() => {
     displayCodeRpcUnavailableRef.current = false;
-    setBlockedVisitorIds({});
+    setActiveBlockByVisitorId({});
+    setBlockStatusState('loading');
+    setBlockStatusError(null);
     setExpandedVisitorIds({});
     setVisitorMap({});
     setSectionFeedback(null);
@@ -384,19 +427,25 @@ export const CarVisitorAlertsSection: React.FC<CarVisitorAlertsSectionProps> = (
         return;
       }
 
-      const blockedVisitorId = blockTarget.visitorDeviceId;
       const blockedLabel = blockTarget.displayLabel;
-      setBlockedVisitorIds((prev) => ({
-        ...prev,
-        [blockedVisitorId]: true,
-      }));
       setBlockTarget(null);
       setBlockReason('');
-      setSectionFeedback({
-        type: 'success',
-        title: 'تم حظر الزائر على هذا الكارت فقط',
-        message: `تم منع الزائر (${blockedLabel}) من إرسال تنبيهات على الكارت (${cardSerialNumber}) فقط دون التأثير على كروتك الأخرى.`,
-      });
+
+      // Re-fetch authoritative persisted block state from database
+      const refreshed = await loadActiveBlocks(cardId);
+      setSectionFeedback(
+        refreshed
+          ? {
+              type: 'success',
+              title: 'تم حظر الزائر على هذا الكارت فقط',
+              message: `تم منع الزائر (${blockedLabel}) من إرسال تنبيهات على الكارت (${cardSerialNumber}) فقط دون التأثير على كروتك الأخرى.`,
+            }
+          : {
+              type: 'warning',
+              title: 'تم تنفيذ الحظر وتعذر إعادة جلب القائمة',
+              message: `تم تسجيل حظر الزائر (${blockedLabel}) على الكارت (${cardSerialNumber})، لكن تعذر تحديث حالة الحظر من قاعدة البيانات حاليًا. يرجى الضغط على "تحديث".`,
+            }
+      );
     } finally {
       setIsBlockingVisitor(false);
     }
@@ -445,6 +494,14 @@ export const CarVisitorAlertsSection: React.FC<CarVisitorAlertsSectionProps> = (
         />
       )}
 
+      {blockStatusState === 'error' && blockStatusError && (
+        <AlertBanner
+          variant="warning"
+          title="تعذر التحقق من حالة الحظر المحلية"
+          message={`${blockStatusError} تم تعطيل إظهار الزوار كغير محظورين أو تنفيذ حظر جديد حتى تنجح إعادة القراءة.`}
+        />
+      )}
+
       {sectionFeedback && (
         <AlertBanner
           variant={sectionFeedback.type}
@@ -474,9 +531,10 @@ export const CarVisitorAlertsSection: React.FC<CarVisitorAlertsSectionProps> = (
             const summary = visitorEntry?.summary ?? null;
             const hasShortCode = Boolean(summary?.displayCode);
             const displayLabel = summary?.displayCode ?? summary?.visitorCode ?? 'QZ-—';
+            const isBlockStateUnknown = blockStatusState !== 'ready';
             const isLocallyBlocked =
-              Boolean(blockedVisitorIds[group.visitorDeviceId]) ||
-              group.hasBlockedStatus;
+              blockStatusState === 'ready' &&
+              Boolean(activeBlockByVisitorId[group.visitorDeviceId]);
             const isExpanded = Boolean(expandedVisitorIds[group.visitorDeviceId]);
             const extraAlerts = group.alerts.slice(1);
             const latestAlertLabel =
@@ -484,8 +542,12 @@ export const CarVisitorAlertsSection: React.FC<CarVisitorAlertsSectionProps> = (
               group.latestAlert.alertType;
             const latestStatusLabel = isLocallyBlocked
               ? 'محظور على هذا الكارت'
-              : (ALERT_STATUS_LABELS_AR[group.latestAlert.status.toLowerCase()] ??
-                group.latestAlert.status);
+              : isBlockStateUnknown
+                ? blockStatusState === 'loading'
+                  ? 'جارٍ التحقق من الحظر'
+                  : 'حالة الحظر غير متاحة'
+                : (ALERT_STATUS_LABELS_AR[group.latestAlert.status.toLowerCase()] ??
+                  group.latestAlert.status);
 
             return (
               <div
@@ -494,7 +556,9 @@ export const CarVisitorAlertsSection: React.FC<CarVisitorAlertsSectionProps> = (
                   'rounded-2xl border p-4 space-y-3.5',
                   isLocallyBlocked
                     ? 'border-rose-500/35 bg-rose-950/15'
-                    : 'border-[#D4AF37]/20 bg-[#09090B]/75'
+                    : isBlockStateUnknown
+                      ? 'border-amber-500/25 bg-[#09090B]/75'
+                      : 'border-[#D4AF37]/20 bg-[#09090B]/75'
                 )}
               >
                 {/* Visitor Identity Header: Visual Fingerprint + Short Display Code */}
@@ -546,7 +610,9 @@ export const CarVisitorAlertsSection: React.FC<CarVisitorAlertsSectionProps> = (
                       'inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold shrink-0',
                       isLocallyBlocked
                         ? 'border-rose-500/40 bg-rose-500/15 text-rose-200'
-                        : 'border-[#D4AF37]/25 bg-[#D4AF37]/10 text-[#E5C76B]'
+                        : isBlockStateUnknown
+                          ? 'border-amber-500/35 bg-amber-500/10 text-amber-200'
+                          : 'border-[#D4AF37]/25 bg-[#D4AF37]/10 text-[#E5C76B]'
                     )}
                   >
                     {isLocallyBlocked && (
@@ -555,7 +621,11 @@ export const CarVisitorAlertsSection: React.FC<CarVisitorAlertsSectionProps> = (
                     <span>
                       {isLocallyBlocked
                         ? 'محظور على هذا الكارت'
-                        : formatAlertCountLabel(group.alertCountOnCard)}
+                        : blockStatusState === 'loading'
+                          ? 'جارٍ التحقق من الحظر...'
+                          : blockStatusState === 'error'
+                            ? 'حالة الحظر غير متاحة'
+                            : formatAlertCountLabel(group.alertCountOnCard)}
                     </span>
                   </span>
                 </div>
@@ -708,9 +778,9 @@ export const CarVisitorAlertsSection: React.FC<CarVisitorAlertsSectionProps> = (
                   </Button>
 
                   <Button
-                    variant={isLocallyBlocked ? 'secondary' : 'danger'}
+                    variant={isLocallyBlocked || isBlockStateUnknown ? 'secondary' : 'danger'}
                     size="md"
-                    disabled={isCardLocked || isLocallyBlocked}
+                    disabled={isCardLocked || isLocallyBlocked || isBlockStateUnknown}
                     onClick={() =>
                       openBlockModal(
                         group.visitorDeviceId,
@@ -720,7 +790,13 @@ export const CarVisitorAlertsSection: React.FC<CarVisitorAlertsSectionProps> = (
                     }
                     leadingIcon={<Ban className="h-4 w-4" aria-hidden="true" />}
                   >
-                    {isLocallyBlocked ? 'محظور على هذا الكارت' : 'حظر على هذا الكارت'}
+                    {isLocallyBlocked
+                      ? 'محظور على هذا الكارت'
+                      : blockStatusState === 'loading'
+                        ? 'جارٍ التحقق من الحظر...'
+                        : blockStatusState === 'error'
+                          ? 'حالة الحظر غير متاحة'
+                          : 'حظر على هذا الكارت'}
                   </Button>
                 </div>
               </div>

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Bell, CreditCard, Home, LogOut, QrCode, Settings, User } from 'lucide-react';
+import { Ban, Bell, CreditCard, Home, LogOut, QrCode, Settings, User } from 'lucide-react';
 import { QrCodMark } from '../assets/QrCodMark';
 import type { AppRoute } from '../types/navigation.types';
 import { cn } from '../utils/cn';
@@ -24,6 +24,8 @@ function SidebarIcon({ iconKey }: { iconKey: NavItemConfig['iconKey'] }) {
       return <QrCode className={cls} aria-hidden="true" />;
     case 'notifications':
       return <Bell className={cls} aria-hidden="true" />;
+    case 'blocked':
+      return <Ban className={cls} aria-hidden="true" />;
     case 'profile':
       return <User className={cls} aria-hidden="true" />;
     case 'settings':

@@ -3,7 +3,7 @@ import type { AppRoute } from '../types/navigation.types';
 export interface NavItemConfig {
   route: AppRoute;
   labelAr: string;
-  iconKey: 'home' | 'cards' | 'scan' | 'notifications' | 'profile' | 'settings';
+  iconKey: 'home' | 'cards' | 'scan' | 'notifications' | 'blocked' | 'profile' | 'settings';
   showInBottomTab: boolean;
 }
 
@@ -33,6 +33,12 @@ export const PRIMARY_NAV_ITEMS: NavItemConfig[] = [
     showInBottomTab: false,
   },
   {
+    route: 'blocked_visitors',
+    labelAr: 'الزوار المحظورون',
+    iconKey: 'blocked',
+    showInBottomTab: false,
+  },
+  {
     route: 'profile',
     labelAr: 'الحساب',
     iconKey: 'profile',
@@ -52,6 +58,7 @@ export const ROUTE_TITLES_AR: Record<AppRoute, string> = {
   card_details: 'تفاصيل الكارت',
   add_card: 'إضافة كارت',
   notifications: 'الإشعارات',
+  blocked_visitors: 'الزوار المحظورون',
   profile: 'الملف الشخصي',
   settings: 'الإعدادات',
 };

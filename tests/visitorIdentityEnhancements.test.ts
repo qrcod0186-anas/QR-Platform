@@ -38,7 +38,10 @@ test('1 & 2 & 3: Short display code SQL enforces format, uniqueness, collision r
     .readdirSync(path.resolve(process.cwd(), 'supabase/migrations'))
     .filter((f) => f.endsWith('.sql'))
     .sort();
-  assert.equal(files.at(-1), SHORT_CODE_MIGRATION);
+  const idx200 = files.indexOf('20261219000200_fix_car_visitor_alerts_rls_owner_check.sql');
+  const idx300 = files.indexOf(SHORT_CODE_MIGRATION);
+  assert.equal(idx200 >= 0, true);
+  assert.equal(idx300 > idx200, true);
 
   // Transaction wrapped
   assert.equal(/^\s*BEGIN;/m.test(sql), true);
