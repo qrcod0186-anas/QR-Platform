@@ -24,8 +24,11 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import {
   constantTimeEqual,
+  DEFAULT_FCM_LEASE_SECONDS,
   dispatchFcmForOwnerNotification,
   getFcmDispatchHttpStatus,
+  type FcmDeliveryAttemptStatus,
+  type FcmDeliveryAttemptStore,
   type PushDevicesAdminStore,
 } from '../_shared/fcm.ts';
 
@@ -89,6 +92,14 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ ok: false, error: 'invalid_json' }, 400);
   }
 
+  if (
+    typeof body.type === 'string' &&
+    body.type.trim().length > 0 &&
+    body.type.trim() !== 'INSERT'
+  ) {
+    return jsonResponse({ ok: false, error: 'unsupported_event_type' }, 400);
+  }
+
   const rawNotificationId =
     typeof body.notification_id === 'string'
       ? body.notification_id.trim()
@@ -114,7 +125,11 @@ Deno.serve(async (req: Request) => {
     .eq('id', rawNotificationId)
     .maybeSingle();
 
-  if (notifErr || !notificationRow) {
+  if (notifErr) {
+    return jsonResponse({ ok: false, error: 'notification_lookup_failed' }, 503);
+  }
+
+  if (!notificationRow) {
     return jsonResponse({ ok: false, error: 'notification_not_found' }, 404);
   }
 
@@ -161,10 +176,99 @@ Deno.serve(async (req: Request) => {
     },
   };
 
-  // Best-effort dispatch: never throws and never deletes/modifies owner_notifications
+  const attemptStore: FcmDeliveryAttemptStore = {
+    async claimAttempt({ notificationId, deviceTokenHash, leaseSeconds, nowIso }) {
+      const { data, error } = await supabaseAdmin.rpc('claim_fcm_delivery_attempt', {
+        p_notification_id: notificationId,
+        p_device_token_hash: deviceTokenHash,
+        p_lease_seconds: leaseSeconds,
+        p_now: nowIso,
+      });
+
+      if (error || typeof data !== 'object' || data === null) {
+        return { ok: false, errorCode: 'CLAIM_RPC_FAILED' };
+      }
+
+      const rec = data as {
+        claimed?: unknown;
+        status?: unknown;
+        attempt_count?: unknown;
+        lease_token?: unknown;
+        lease_expires_at?: unknown;
+      };
+      const attemptCount =
+        typeof rec.attempt_count === 'number' && Number.isFinite(rec.attempt_count)
+          ? rec.attempt_count
+          : 0;
+
+      if (rec.claimed === true) {
+        if (typeof rec.lease_token !== 'string' || !UUID_REGEX.test(rec.lease_token)) {
+          return { ok: false, errorCode: 'INVALID_LEASE_TOKEN' };
+        }
+        return {
+          ok: true,
+          claimed: true,
+          status: 'sending',
+          attemptCount,
+          leaseToken: rec.lease_token,
+          leaseExpiresAt:
+            typeof rec.lease_expires_at === 'string' ? rec.lease_expires_at : nowIso,
+        };
+      }
+
+      const existingStatus =
+        typeof rec.status === 'string'
+          ? (rec.status as FcmDeliveryAttemptStatus | 'conflict')
+          : 'conflict';
+      return {
+        ok: true,
+        claimed: false,
+        status: existingStatus,
+        attemptCount,
+        leaseExpiresAt:
+          typeof rec.lease_expires_at === 'string' ? rec.lease_expires_at : null,
+      };
+    },
+
+    async completeAttempt({
+      notificationId,
+      deviceTokenHash,
+      leaseToken,
+      status,
+      errorCode,
+      nowIso,
+    }) {
+      const { data, error } = await supabaseAdmin.rpc('complete_fcm_delivery_attempt', {
+        p_notification_id: notificationId,
+        p_device_token_hash: deviceTokenHash,
+        p_lease_token: leaseToken,
+        p_status: status,
+        p_error_code: errorCode,
+        p_now: nowIso,
+      });
+
+      if (error || typeof data !== 'object' || data === null) {
+        return { ok: false, errorCode: 'COMPLETE_RPC_FAILED' };
+      }
+
+      const rec = data as { updated?: unknown; status?: unknown };
+      return {
+        ok: true,
+        updated: rec.updated === true,
+        status:
+          typeof rec.status === 'string'
+            ? (rec.status as FcmDeliveryAttemptStatus | 'missing')
+            : 'missing',
+      };
+    },
+  };
+
+  // Persistent atomic lease dispatch: never throws and never deletes/modifies owner_notifications
   const summary = await dispatchFcmForOwnerNotification(
     {
       store,
+      attemptStore,
+      leaseSeconds: DEFAULT_FCM_LEASE_SECONDS,
       getServiceAccountJson: () => Deno.env.get('FIREBASE_SERVICE_ACCOUNT_JSON'),
     },
     {
@@ -177,11 +281,6 @@ Deno.serve(async (req: Request) => {
     }
   );
 
-  // NOTE on persistent deduplication:
-  // No `deliveryTracker` table/migration is created yet (awaiting design approval).
-  // Returning HTTP 503 on retryable errors accurately signals callers NOT to treat
-  // transient failures as success; enabling automatic webhook retries should happen
-  // only after approving the persistent deduplication table proposal.
   const httpStatus = getFcmDispatchHttpStatus(summary);
   const retryable =
     summary.outcome === 'partial_retryable' ||
@@ -195,10 +294,14 @@ Deno.serve(async (req: Request) => {
       attempted: summary.attempted,
       sent: summary.sent,
       skipped_already_sent: summary.skippedAlreadySent,
+      skipped_in_flight: summary.skippedInFlight,
+      skipped_permanent_failed: summary.skippedPermanentFailed,
       failed: summary.failed,
       retryable_failed: summary.retryableFailed,
       permanent_failed: summary.permanentFailed,
       config_failed: summary.configFailed,
+      state_write_failures: summary.stateWriteFailures,
+      token_disable_failures: summary.tokenDisableFailures,
       disabled_count: summary.disabledCount,
       ...(summary.skippedReason ? { skipped_reason: summary.skippedReason } : {}),
     },

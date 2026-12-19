@@ -38,15 +38,28 @@ export type FcmSendErrorClass =
   | 'retryable'
   | 'config_error';
 
+export type FcmDeliveryAttemptStatus =
+  | 'sending'
+  | 'sent'
+  | 'retryable_failed'
+  | 'permanent_failed'
+  | 'config_error';
+
+export const DEFAULT_FCM_LEASE_SECONDS = 60;
+
 export interface FcmDispatchSummary {
   outcome: FcmDispatchOutcome;
   attempted: number;
   sent: number;
   skippedAlreadySent: number;
+  skippedInFlight: number;
+  skippedPermanentFailed: number;
   failed: number;
   retryableFailed: number;
   permanentFailed: number;
   configFailed: number;
+  stateWriteFailures: number;
+  tokenDisableFailures: number;
   disabledCount: number;
   skippedReason?:
     | 'firebase_env_missing'
@@ -67,19 +80,58 @@ export interface PushDevicesAdminStore {
   ): Promise<boolean>;
 }
 
+export type ClaimFcmAttemptResult =
+  | {
+      ok: true;
+      claimed: true;
+      status: 'sending';
+      attemptCount: number;
+      leaseToken: string;
+      leaseExpiresAt: string;
+    }
+  | {
+      ok: true;
+      claimed: false;
+      status: FcmDeliveryAttemptStatus | 'conflict';
+      attemptCount: number;
+      leaseExpiresAt?: string | null;
+    }
+  | {
+      ok: false;
+      errorCode: string;
+    };
+
+export type CompleteFcmAttemptResult =
+  | {
+      ok: true;
+      updated: boolean;
+      status: FcmDeliveryAttemptStatus | 'missing';
+    }
+  | {
+      ok: false;
+      errorCode: string;
+    };
+
 /**
- * Optional idempotency tracker injected by the caller so retries skip device
- * tokens that already received a given notification.
- * NOTE: True cross-invocation durability requires an approved persistent table
- * (not created yet); callers without a persistent store pass no tracker.
+ * Persistent atomic lease-based store backed by `public.fcm_delivery_attempts`
+ * RPCs (`claim_fcm_delivery_attempt` / `complete_fcm_delivery_attempt`).
+ * Stores ONLY SHA-256 hex digest of device tokens (`deviceTokenHash`).
  */
-export interface FcmDeliveryTracker {
-  hasSucceeded(notificationId: string, deviceToken: string): Promise<boolean>;
-  markSucceeded(
-    notificationId: string,
-    deviceToken: string,
-    nowIso: string
-  ): Promise<void>;
+export interface FcmDeliveryAttemptStore {
+  claimAttempt(params: {
+    notificationId: string;
+    deviceTokenHash: string;
+    leaseSeconds: number;
+    nowIso: string;
+  }): Promise<ClaimFcmAttemptResult>;
+  completeAttempt(params: {
+    notificationId: string;
+    deviceTokenHash: string;
+    leaseToken: string;
+    status: Exclude<FcmDeliveryAttemptStatus, 'sending'>;
+    errorCode: string | null;
+    nowIso: string;
+  }): Promise<CompleteFcmAttemptResult>;
 }
 
 export interface PushDevicesDeleteCleanupStore {
@@ -92,7 +144,8 @@ export interface PushDevicesDeleteCleanupStore {
 export interface FcmDispatcherDeps {
   store: PushDevicesAdminStore;
   getServiceAccountJson: () => string | undefined;
-  deliveryTracker?: FcmDeliveryTracker;
+  attemptStore?: FcmDeliveryAttemptStore;
+  leaseSeconds?: number;
   fetchImpl?: typeof fetch;
   now?: () => Date;
 }
@@ -107,6 +160,67 @@ let cachedToken: CachedAccessToken | null = null;
 
 export function clearFcmAccessTokenCacheForTests(): void {
   cachedToken = null;
+}
+
+const SAFE_ERROR_CODE_REGEX = /^[A-Z0-9_:-]{1,64}$/;
+
+/**
+ * Computes a lowercase SHA-256 hex digest of an FCM registration token so the
+ * raw device token is never persisted in `public.fcm_delivery_attempts` or logs.
+ */
+export async function hashDeviceTokenSha256(deviceToken: string): Promise<string> {
+  const bytes = new TextEncoder().encode(deviceToken.trim());
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+/**
+ * Extracts strictly bounded, non-sensitive error codes safe to store in DB.
+ * Never returns raw Firebase messages, response bodies, or device tokens.
+ */
+export function getSafeFcmErrorCode(
+  httpStatus: number,
+  responseBody: unknown,
+  errorClass: FcmSendErrorClass
+): string {
+  if (typeof responseBody === 'object' && responseBody !== null) {
+    const errorObj = (responseBody as { error?: unknown }).error;
+    if (typeof errorObj === 'object' && errorObj !== null) {
+      const errRec = errorObj as { status?: unknown; details?: unknown };
+      if (Array.isArray(errRec.details)) {
+        for (const detail of errRec.details) {
+          if (typeof detail === 'object' && detail !== null) {
+            const rawCode = (detail as { errorCode?: unknown }).errorCode;
+            if (typeof rawCode === 'string') {
+              const normalized = rawCode.trim().toUpperCase();
+              if (SAFE_ERROR_CODE_REGEX.test(normalized)) {
+                return normalized;
+              }
+            }
+          }
+        }
+      }
+      if (typeof errRec.status === 'string') {
+        const normalized = errRec.status.trim().toUpperCase();
+        if (SAFE_ERROR_CODE_REGEX.test(normalized)) {
+          return normalized;
+        }
+      }
+    }
+  }
+
+  if (Number.isInteger(httpStatus) && httpStatus >= 100 && httpStatus <= 599) {
+    return `HTTP_${httpStatus}`;
+  }
+  if (errorClass === 'permanent_token_invalid') {
+    return 'INVALID_TOKEN';
+  }
+  if (errorClass === 'retryable') {
+    return 'NETWORK_ERROR';
+  }
+  return 'CONFIG_ERROR';
 }
 
 function base64UrlEncodeBytes(bytes: Uint8Array): string {
@@ -496,9 +610,9 @@ export function classifyFcmSendError(
 
 /**
  * Maps an FCM dispatch summary to an honest HTTP status code for internal callers:
- *   - 200: full success, permanent-only token failures, or non-error skips (missing env / no devices)
- *   - 503: transient/retryable failures (partial or total) so the caller knows retry is needed
- *   - 500: non-retryable config/project/auth error (do not mask as 200)
+ *   - 200: full success, no enabled devices, already-sent skips, or permanent-only failures after state recorded
+ *   - 503: transient/retryable failures, active in-flight lease, DB state-write failure, or invalid-token disable failure
+ *   - 500: non-retryable config/project/auth error (including missing/invalid Firebase secrets)
  */
 export function getFcmDispatchHttpStatus(summary: FcmDispatchSummary): number {
   switch (summary.outcome) {
@@ -517,9 +631,11 @@ export function getFcmDispatchHttpStatus(summary: FcmDispatchSummary): number {
 function finalizeDispatchOutcome(summary: FcmDispatchSummary): FcmDispatchOutcome {
   if (
     summary.skippedReason === 'firebase_env_missing' ||
-    summary.skippedReason === 'firebase_env_invalid' ||
-    summary.skippedReason === 'no_enabled_devices'
+    summary.skippedReason === 'firebase_env_invalid'
   ) {
+    return 'config_error';
+  }
+  if (summary.skippedReason === 'no_enabled_devices') {
     return 'skipped';
   }
   if (
@@ -528,13 +644,19 @@ function finalizeDispatchOutcome(summary: FcmDispatchSummary): FcmDispatchOutcom
   ) {
     return 'retryable_failure';
   }
-  if (summary.retryableFailed > 0) {
-    const hasNonRetryableOutcome =
+  if (
+    summary.retryableFailed > 0 ||
+    summary.skippedInFlight > 0 ||
+    summary.stateWriteFailures > 0 ||
+    summary.tokenDisableFailures > 0
+  ) {
+    const hasOtherOutcome =
       summary.sent > 0 ||
       summary.skippedAlreadySent > 0 ||
       summary.permanentFailed > 0 ||
+      summary.skippedPermanentFailed > 0 ||
       summary.configFailed > 0;
-    return hasNonRetryableOutcome ? 'partial_retryable' : 'retryable_failure';
+    return hasOtherOutcome ? 'partial_retryable' : 'retryable_failure';
   }
   if (summary.configFailed > 0) {
     return 'config_error';
@@ -542,17 +664,29 @@ function finalizeDispatchOutcome(summary: FcmDispatchSummary): FcmDispatchOutcom
   if (
     summary.sent === 0 &&
     summary.skippedAlreadySent === 0 &&
-    summary.permanentFailed > 0
+    (summary.permanentFailed > 0 || summary.skippedPermanentFailed > 0)
   ) {
     return 'permanent_failure';
   }
   return 'sent';
 }
 
+interface ClaimedDevice {
+  deviceToken: string;
+  deviceTokenHash: string | null;
+  leaseToken: string | null;
+}
+
 /**
  * Best-effort FCM HTTP v1 dispatcher for a single owner notification.
+ * Uses atomic lease claiming when `attemptStore` and a valid `notificationId`
+ * are supplied so concurrent calls and retries avoid duplicate sends.
  * Never throws so internal `owner_notifications` creation is never aborted.
  * Never logs tokens, credentials, or raw error bodies.
+ *
+ * NOTE: Delivery semantics are at-least-once with persistent deduplication,
+ * NOT strictly guaranteed exactly-once (if FCM accepts a message and execution
+ * crashes before `completeAttempt` commits, a retry after lease expiry may resend).
  */
 export async function dispatchFcmForOwnerNotification(
   deps: FcmDispatcherDeps,
@@ -561,6 +695,7 @@ export async function dispatchFcmForOwnerNotification(
   const fetchImpl = deps.fetchImpl ?? fetch;
   const nowDate = deps.now ? deps.now() : new Date();
   const nowIso = nowDate.toISOString();
+  const leaseSeconds = deps.leaseSeconds ?? DEFAULT_FCM_LEASE_SECONDS;
   const safeNotificationId =
     typeof input.notificationId === 'string' &&
     UUID_REGEX.test(input.notificationId.trim())
@@ -572,11 +707,55 @@ export async function dispatchFcmForOwnerNotification(
     attempted: 0,
     sent: 0,
     skippedAlreadySent: 0,
+    skippedInFlight: 0,
+    skippedPermanentFailed: 0,
     failed: 0,
     retryableFailed: 0,
     permanentFailed: 0,
     configFailed: 0,
+    stateWriteFailures: 0,
+    tokenDisableFailures: 0,
     disabledCount: 0,
+  };
+
+  const recordCompletion = async (
+    device: ClaimedDevice,
+    status: Exclude<FcmDeliveryAttemptStatus, 'sending'>,
+    errorCode: string | null
+  ): Promise<void> => {
+    if (
+      !safeNotificationId ||
+      !deps.attemptStore ||
+      !device.deviceTokenHash ||
+      !device.leaseToken
+    ) {
+      return;
+    }
+
+    try {
+      const completeRes = await deps.attemptStore.completeAttempt({
+        notificationId: safeNotificationId,
+        deviceTokenHash: device.deviceTokenHash,
+        leaseToken: device.leaseToken,
+        status,
+        errorCode,
+        nowIso,
+      });
+
+      if (!completeRes.ok) {
+        summary.stateWriteFailures += 1;
+        return;
+      }
+
+      if (!completeRes.updated) {
+        // Stale lease that could not finalize: safe only if another worker already recorded 'sent'
+        if (!(status === 'sent' && completeRes.status === 'sent')) {
+          summary.stateWriteFailures += 1;
+        }
+      }
+    } catch {
+      summary.stateWriteFailures += 1;
+    }
   };
 
   try {
@@ -608,37 +787,75 @@ export async function dispatchFcmForOwnerNotification(
       return summary;
     }
 
-    const tokensPendingSend: string[] = [];
+    // 1. Atomically claim a lease per (notification_id, sha256(device_token))
+    const claimedDevices: ClaimedDevice[] = [];
     for (const deviceToken of uniqueTokens) {
-      if (safeNotificationId && deps.deliveryTracker) {
-        let alreadySent = false;
+      if (safeNotificationId && deps.attemptStore) {
+        const deviceTokenHash = await hashDeviceTokenSha256(deviceToken);
+        let claimRes: ClaimFcmAttemptResult;
         try {
-          alreadySent = await deps.deliveryTracker.hasSucceeded(
-            safeNotificationId,
-            deviceToken
-          );
+          claimRes = await deps.attemptStore.claimAttempt({
+            notificationId: safeNotificationId,
+            deviceTokenHash,
+            leaseSeconds,
+            nowIso,
+          });
         } catch {
-          alreadySent = false;
+          claimRes = { ok: false, errorCode: 'CLAIM_EXCEPTION' };
         }
-        if (alreadySent) {
-          summary.skippedAlreadySent += 1;
+
+        if (!claimRes.ok) {
+          summary.stateWriteFailures += 1;
+          summary.failed += 1;
+          summary.retryableFailed += 1;
           continue;
         }
+
+        if (!claimRes.claimed) {
+          if (claimRes.status === 'sent') {
+            summary.skippedAlreadySent += 1;
+          } else if (claimRes.status === 'sending') {
+            summary.skippedInFlight += 1;
+          } else if (claimRes.status === 'permanent_failed') {
+            summary.skippedPermanentFailed += 1;
+          } else if (claimRes.status === 'config_error') {
+            summary.configFailed += 1;
+          } else {
+            summary.failed += 1;
+            summary.retryableFailed += 1;
+          }
+          continue;
+        }
+
+        claimedDevices.push({
+          deviceToken,
+          deviceTokenHash,
+          leaseToken: claimRes.leaseToken,
+        });
+      } else {
+        claimedDevices.push({
+          deviceToken,
+          deviceTokenHash: null,
+          leaseToken: null,
+        });
       }
-      tokensPendingSend.push(deviceToken);
     }
 
-    if (tokensPendingSend.length === 0) {
+    if (claimedDevices.length === 0) {
       summary.outcome = finalizeDispatchOutcome(summary);
       return summary;
     }
 
+    // 2. Acquire Google OAuth access token (release leases immediately on failure)
     const accessToken = await getGoogleAccessToken(
       accountRes.account,
       fetchImpl,
       nowDate.getTime()
     );
     if (!accessToken) {
+      for (const device of claimedDevices) {
+        await recordCompletion(device, 'retryable_failed', 'OAUTH_TOKEN_FAILED');
+      }
       summary.skippedReason = 'oauth_token_failed';
       summary.outcome = finalizeDispatchOutcome(summary);
       return summary;
@@ -646,10 +863,11 @@ export async function dispatchFcmForOwnerNotification(
 
     const endpoint = `https://fcm.googleapis.com/v1/projects/${accountRes.account.project_id}/messages:send`;
 
-    for (const deviceToken of tokensPendingSend) {
+    // 3. Dispatch independently per claimed device and record exact outcome
+    for (const device of claimedDevices) {
       summary.attempted += 1;
       try {
-        const payload = buildSafeFcmMessagePayload(deviceToken, input);
+        const payload = buildSafeFcmMessagePayload(device.deviceToken, input);
         const res = await fetchImpl(endpoint, {
           method: 'POST',
           headers: {
@@ -661,17 +879,7 @@ export async function dispatchFcmForOwnerNotification(
 
         if (res.ok) {
           summary.sent += 1;
-          if (safeNotificationId && deps.deliveryTracker) {
-            try {
-              await deps.deliveryTracker.markSucceeded(
-                safeNotificationId,
-                deviceToken,
-                nowIso
-              );
-            } catch {
-              // Recording failure must not undo a confirmed FCM send
-            }
-          }
+          await recordCompletion(device, 'sent', null);
           continue;
         }
 
@@ -684,24 +892,41 @@ export async function dispatchFcmForOwnerNotification(
         }
 
         const errorClass = classifyFcmSendError(res.status, errorBody);
+        const safeErrorCode = getSafeFcmErrorCode(res.status, errorBody, errorClass);
+
         if (errorClass === 'permanent_token_invalid') {
           summary.permanentFailed += 1;
-          const disabled = await deps.store.disableToken(
-            input.ownerUserId,
-            deviceToken,
-            nowIso
-          );
+          let disabled = false;
+          try {
+            disabled = await deps.store.disableToken(
+              input.ownerUserId,
+              device.deviceToken,
+              nowIso
+            );
+          } catch {
+            disabled = false;
+          }
+
           if (disabled) {
             summary.disabledCount += 1;
+            await recordCompletion(device, 'permanent_failed', safeErrorCode);
+          } else {
+            // Do NOT hide token-disable failure behind HTTP 200, while recording
+            // permanent_failed so future retries do not re-send to a dead token.
+            summary.tokenDisableFailures += 1;
+            await recordCompletion(device, 'permanent_failed', 'TOKEN_DISABLE_FAILED');
           }
         } else if (errorClass === 'retryable') {
           summary.retryableFailed += 1;
+          await recordCompletion(device, 'retryable_failed', safeErrorCode);
         } else {
           summary.configFailed += 1;
+          await recordCompletion(device, 'config_error', safeErrorCode);
         }
       } catch {
         summary.failed += 1;
         summary.retryableFailed += 1;
+        await recordCompletion(device, 'retryable_failed', 'NETWORK_ERROR');
       }
     }
 

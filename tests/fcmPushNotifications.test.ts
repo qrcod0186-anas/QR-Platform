@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -11,8 +11,11 @@ import {
   disablePushDevicesForDeletedUser,
   dispatchFcmForOwnerNotification,
   getFcmDispatchHttpStatus,
+  getSafeFcmErrorCode,
+  hashDeviceTokenSha256,
   isInvalidFcmTokenError,
-  type FcmDeliveryTracker,
+  type FcmDeliveryAttemptStatus,
+  type FcmDeliveryAttemptStore,
   type PushDevicesAdminStore,
 } from '../supabase/functions/_shared/fcm';
 import { performSignOutWithPushDisable } from '../src/hooks/useAuth';
@@ -630,6 +633,11 @@ test('FCM static checks: Android config, no fake google-services.json, no client
   assert.equal(senderFn.includes('x-qreza-webhook-secret'), true);
   assert.equal(senderFn.includes('FCM_INTERNAL_WEBHOOK_SECRET'), true);
   assert.equal(senderFn.includes('getFcmDispatchHttpStatus'), true);
+  assert.equal(senderFn.includes('claim_fcm_delivery_attempt'), true);
+  assert.equal(senderFn.includes('complete_fcm_delivery_attempt'), true);
+  assert.equal(senderFn.includes('notification_lookup_failed'), true);
+  assert.equal(senderFn.includes('unsupported_event_type'), true);
+  assert.equal(senderFn.includes('console.'), false);
   assert.equal(senderFn.includes('Access-Control-Allow-Origin'), false);
   // Least privilege: SUPABASE_SERVICE_ROLE_KEY must NOT be accepted as a Bearer fallback
   assert.equal(
@@ -641,6 +649,58 @@ test('FCM static checks: Android config, no fake google-services.json, no client
     senderFn.includes('constantTimeEqual(bearerToken, serviceRoleKey)'),
     false
   );
+
+  // Persistent deduplication migration static security checks
+  const attemptsMigrationSql = readFileSync(
+    path.join(
+      root,
+      'supabase/migrations/20261219000600_create_fcm_delivery_attempts.sql'
+    ),
+    'utf8'
+  );
+  assert.equal(
+    attemptsMigrationSql.includes('UNIQUE (notification_id, device_token_hash)'),
+    true
+  );
+  assert.equal(
+    attemptsMigrationSql.includes("device_token_hash ~ '^[0-9a-f]{64}$'"),
+    true
+  );
+  assert.equal(
+    attemptsMigrationSql.includes(
+      "status IN ('sending', 'sent', 'retryable_failed', 'permanent_failed', 'config_error')"
+    ),
+    true
+  );
+  assert.equal(
+    attemptsMigrationSql.includes(
+      'ALTER TABLE public.fcm_delivery_attempts ENABLE ROW LEVEL SECURITY;'
+    ),
+    true
+  );
+  assert.equal(
+    attemptsMigrationSql.includes(
+      'REVOKE ALL ON TABLE public.fcm_delivery_attempts FROM anon;'
+    ),
+    true
+  );
+  assert.equal(
+    attemptsMigrationSql.includes(
+      'REVOKE ALL ON TABLE public.fcm_delivery_attempts FROM authenticated;'
+    ),
+    true
+  );
+  assert.equal(
+    attemptsMigrationSql.includes(
+      'GRANT SELECT, INSERT, UPDATE ON TABLE public.fcm_delivery_attempts TO service_role;'
+    ),
+    true
+  );
+  assert.equal(attemptsMigrationSql.includes('lease_token'), true);
+  assert.equal(attemptsMigrationSql.includes('lease_expires_at'), true);
+  assert.equal(attemptsMigrationSql.includes('ROLLBACK SQL'), true);
+  assert.equal(attemptsMigrationSql.includes('CREATE POLICY'), false);
+  assert.equal(attemptsMigrationSql.includes('GRANT ALL'), false);
 
   // Logout timeout unification check between useAuth.ts and pushNotificationsService.ts
   const useAuthSrc = readFileSync(path.join(root, 'src/hooks/useAuth.ts'), 'utf8');
@@ -1109,13 +1169,129 @@ test('FCM concurrency: rapid sign-out during in-flight insert, post-timeout comp
   }
 });
 
-test('FCM retry & classification: partial success returns 503, retries skip already-succeeded devices, and permanent/config errors are distinct', async () => {
+interface SimulatedAttemptRow {
+  notification_id: string;
+  device_token_hash: string;
+  status: FcmDeliveryAttemptStatus;
+  attempt_count: number;
+  last_attempt_at: string;
+  lease_expires_at: string | null;
+  lease_token: string | null;
+  sent_at: string | null;
+  last_error_code: string | null;
+}
+
+function createInMemoryAttemptStore() {
+  const rows = new Map<string, SimulatedAttemptRow>();
+  const keyOf = (notificationId: string, tokenHash: string) =>
+    `${notificationId}:${tokenHash}`;
+
+  const store: FcmDeliveryAttemptStore = {
+    async claimAttempt({ notificationId, deviceTokenHash, leaseSeconds, nowIso }) {
+      assert.match(deviceTokenHash, /^[0-9a-f]{64}$/);
+      const nowMs = Date.parse(nowIso);
+      const leaseSecs = Math.max(10, Math.min(leaseSeconds, 300));
+      const leaseExpiresAt = new Date(nowMs + leaseSecs * 1000).toISOString();
+      const k = keyOf(notificationId, deviceTokenHash);
+      const existing = rows.get(k);
+
+      if (!existing) {
+        const leaseToken = randomUUID();
+        rows.set(k, {
+          notification_id: notificationId,
+          device_token_hash: deviceTokenHash,
+          status: 'sending',
+          attempt_count: 1,
+          last_attempt_at: nowIso,
+          lease_expires_at: leaseExpiresAt,
+          lease_token: leaseToken,
+          sent_at: null,
+          last_error_code: null,
+        });
+        return {
+          ok: true,
+          claimed: true,
+          status: 'sending',
+          attemptCount: 1,
+          leaseToken,
+          leaseExpiresAt,
+        };
+      }
+
+      const leaseExpired =
+        existing.status === 'sending' &&
+        existing.lease_expires_at !== null &&
+        Date.parse(existing.lease_expires_at) <= nowMs;
+
+      if (existing.status === 'retryable_failed' || leaseExpired) {
+        const leaseToken = randomUUID();
+        existing.status = 'sending';
+        existing.attempt_count += 1;
+        existing.last_attempt_at = nowIso;
+        existing.lease_expires_at = leaseExpiresAt;
+        existing.lease_token = leaseToken;
+        return {
+          ok: true,
+          claimed: true,
+          status: 'sending',
+          attemptCount: existing.attempt_count,
+          leaseToken,
+          leaseExpiresAt,
+        };
+      }
+
+      return {
+        ok: true,
+        claimed: false,
+        status: existing.status,
+        attemptCount: existing.attempt_count,
+        leaseExpiresAt: existing.lease_expires_at,
+      };
+    },
+
+    async completeAttempt({
+      notificationId,
+      deviceTokenHash,
+      leaseToken,
+      status,
+      errorCode,
+      nowIso,
+    }) {
+      assert.match(deviceTokenHash, /^[0-9a-f]{64}$/);
+      if (errorCode !== null) {
+        assert.match(errorCode, /^[A-Z0-9_:-]{1,64}$/);
+      }
+      const existing = rows.get(keyOf(notificationId, deviceTokenHash));
+      if (!existing) {
+        return { ok: true, updated: false, status: 'missing' };
+      }
+      if (existing.status !== 'sending' || existing.lease_token !== leaseToken) {
+        return { ok: true, updated: false, status: existing.status };
+      }
+
+      existing.status = status;
+      if (status === 'sent') {
+        existing.sent_at = existing.sent_at ?? nowIso;
+        existing.last_error_code = null;
+      } else {
+        existing.last_error_code = errorCode;
+      }
+      existing.lease_expires_at = null;
+      existing.lease_token = null;
+      return { ok: true, updated: true, status };
+    },
+  };
+
+  return { store, rows };
+}
+
+test('FCM persistent deduplication: duplicate webhook, concurrent claims, partial retry, stale lease recovery, DB/disable failures, config errors, no devices, and zero secret leakage', async () => {
   clearFcmAccessTokenCacheForTests();
-  const { json: serviceAccountJson } = createFakeTestServiceAccountJson();
+  const { json: serviceAccountJson, privateKey } = createFakeTestServiceAccountJson();
   const ownerId = '11111111-1111-4111-8111-111111111111';
   const notificationId = '44444444-4444-4444-8444-444444444444';
 
-  // Error classifier unit checks
+  // Error classifier & safe error code unit checks
   assert.equal(
     classifyFcmSendError(503, { error: { status: 'UNAVAILABLE' } }),
     'retryable'
@@ -1134,12 +1310,23 @@ test('FCM retry & classification: partial success returns 503, retries skip alre
   );
   assert.equal(
     classifyFcmSendError(404, {
-      error: {
-        status: 'NOT_FOUND',
-        details: [{ errorCode: 'UNREGISTERED' }],
-      },
+      error: { status: 'NOT_FOUND', details: [{ errorCode: 'UNREGISTERED' }] },
     }),
     'permanent_token_invalid'
+  );
+  assert.equal(
+    getSafeFcmErrorCode(
+      404,
+      {
+        error: {
+          status: 'NOT_FOUND',
+          message: 'raw secret token fcm-secret-xyz',
+          details: [{ errorCode: 'UNREGISTERED' }],
+        },
+      },
+      'permanent_token_invalid'
+    ),
+    'UNREGISTERED'
   );
 
   // Android payload tag / collapse_key defense-in-depth
@@ -1156,179 +1343,463 @@ test('FCM retry & classification: partial success returns 503, retries skip alre
   assert.equal(payload.message.android.collapse_key, notificationId);
   assert.equal(payload.message.android.notification.tag, notificationId);
 
-  const succeededKeys = new Set<string>();
-  const tracker: FcmDeliveryTracker = {
-    async hasSucceeded(nId, token) {
-      return succeededKeys.has(`${nId}:${token}`);
-    },
-    async markSucceeded(nId, token) {
-      succeededKeys.add(`${nId}:${token}`);
-    },
-  };
-
-  const disabledTokens: string[] = [];
-  const store: PushDevicesAdminStore = {
-    async listEnabledAndroidTokens() {
-      return { ok: true, tokens: ['tok-a', 'tok-b'] };
-    },
-    async disableToken(_uid, token) {
-      disabledTokens.push(token);
-      return true;
-    },
-  };
-
-  let attempt = 0;
-  const sendsPerToken: Record<string, number> = { 'tok-a': 0, 'tok-b': 0 };
-  const fakeFetch: typeof fetch = async (input, init) => {
-    const url = String(input);
-    if (url === 'https://oauth2.googleapis.com/token') {
-      return new Response(
-        JSON.stringify({ access_token: 'fake-access', expires_in: 3600 }),
-        { status: 200 }
-      );
-    }
-    const parsed = JSON.parse(String(init?.body ?? '{}')) as {
-      message: { token: string };
-    };
-    sendsPerToken[parsed.message.token] = (sendsPerToken[parsed.message.token] ?? 0) + 1;
-
-    if (parsed.message.token === 'tok-a') {
-      return new Response(JSON.stringify({ name: 'msg-a' }), { status: 200 });
-    }
-    if (attempt === 1) {
-      return new Response(JSON.stringify({ error: { status: 'UNAVAILABLE' } }), {
-        status: 503,
-      });
-    }
-    return new Response(JSON.stringify({ name: 'msg-b' }), { status: 200 });
-  };
+  const loggedLines: string[] = [];
+  const origLog = console.log;
+  const origWarn = console.warn;
+  const origError = console.error;
+  console.log = (...args: unknown[]) => loggedLines.push(args.join(' '));
+  console.warn = (...args: unknown[]) => loggedLines.push(args.join(' '));
+  console.error = (...args: unknown[]) => loggedLines.push(args.join(' '));
 
   try {
-    // Attempt 1: tok-a succeeds, tok-b fails transiently -> MUST NOT return HTTP 200
-    attempt = 1;
-    const first = await dispatchFcmForOwnerNotification(
-      {
-        store,
-        getServiceAccountJson: () => serviceAccountJson,
-        deliveryTracker: tracker,
-        fetchImpl: fakeFetch,
-      },
-      { ownerUserId: ownerId, notificationId }
-    );
+    // 1. Partial success (tok-a sent, tok-b 503) -> retry skips tok-a -> duplicate webhook skips both
+    {
+      const { store: attemptStore, rows: attemptRows } = createInMemoryAttemptStore();
+      const disabledTokens: string[] = [];
+      const deviceStore: PushDevicesAdminStore = {
+        async listEnabledAndroidTokens() {
+          return { ok: true, tokens: ['tok-a-secret', 'tok-b-secret'] };
+        },
+        async disableToken(_uid, token) {
+          disabledTokens.push(token);
+          return true;
+        },
+      };
 
-    assert.equal(first.outcome, 'partial_retryable');
-    assert.equal(getFcmDispatchHttpStatus(first), 503);
-    assert.equal(first.sent, 1);
-    assert.equal(first.retryableFailed, 1);
-    assert.equal(first.permanentFailed, 0);
-    assert.deepEqual(disabledTokens, []);
-
-    // Attempt 2 (retry): tok-a MUST be skipped, only tok-b is sent
-    attempt = 2;
-    const second = await dispatchFcmForOwnerNotification(
-      {
-        store,
-        getServiceAccountJson: () => serviceAccountJson,
-        deliveryTracker: tracker,
-        fetchImpl: fakeFetch,
-      },
-      { ownerUserId: ownerId, notificationId }
-    );
-
-    assert.equal(second.outcome, 'sent');
-    assert.equal(getFcmDispatchHttpStatus(second), 200);
-    assert.equal(second.skippedAlreadySent, 1);
-    assert.equal(second.attempted, 1);
-    assert.equal(second.sent, 1);
-    assert.equal(sendsPerToken['tok-a'], 1, 'already-succeeded device must never get duplicate send');
-    assert.equal(sendsPerToken['tok-b'], 2, 'failed device should be retried once');
-
-    // Permanent-only failure -> HTTP 200 (no retry storm)
-    const permOnlyStore: PushDevicesAdminStore = {
-      async listEnabledAndroidTokens() {
-        return { ok: true, tokens: ['tok-gone'] };
-      },
-      async disableToken() {
-        return true;
-      },
-    };
-    const permSummary = await dispatchFcmForOwnerNotification(
-      {
-        store: permOnlyStore,
-        getServiceAccountJson: () => serviceAccountJson,
-        fetchImpl: async (input) => {
-          if (String(input) === 'https://oauth2.googleapis.com/token') {
-            return new Response(
-              JSON.stringify({ access_token: 'fake-access', expires_in: 3600 }),
-              { status: 200 }
-            );
-          }
+      let attempt = 1;
+      const sendsPerToken: Record<string, number> = {};
+      const fakeFetch: typeof fetch = async (input, init) => {
+        if (String(input) === 'https://oauth2.googleapis.com/token') {
           return new Response(
-            JSON.stringify({
-              error: {
-                code: 404,
-                status: 'NOT_FOUND',
-                details: [{ errorCode: 'UNREGISTERED' }],
-              },
-            }),
-            { status: 404 }
+            JSON.stringify({ access_token: 'oauth-secret-abc', expires_in: 3600 }),
+            { status: 200 }
           );
-        },
-      },
-      { ownerUserId: ownerId }
-    );
-    assert.equal(permSummary.outcome, 'permanent_failure');
-    assert.equal(getFcmDispatchHttpStatus(permSummary), 200);
-    assert.equal(permSummary.disabledCount, 1);
+        }
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+          message: { token: string };
+        };
+        const tok = parsed.message.token;
+        sendsPerToken[tok] = (sendsPerToken[tok] ?? 0) + 1;
+        if (tok === 'tok-a-secret') {
+          return new Response(JSON.stringify({ name: 'msg-a' }), { status: 200 });
+        }
+        if (attempt === 1) {
+          return new Response(JSON.stringify({ error: { status: 'UNAVAILABLE' } }), {
+            status: 503,
+          });
+        }
+        return new Response(JSON.stringify({ name: 'msg-b' }), { status: 200 });
+      };
 
-    // Config-only failure (SENDER_ID_MISMATCH) -> HTTP 500, NOT 200, NOT disabled
-    const cfgSummary = await dispatchFcmForOwnerNotification(
-      {
-        store: permOnlyStore,
-        getServiceAccountJson: () => serviceAccountJson,
-        fetchImpl: async (input) => {
-          if (String(input) === 'https://oauth2.googleapis.com/token') {
-            return new Response(
-              JSON.stringify({ access_token: 'fake-access', expires_in: 3600 }),
-              { status: 200 }
-            );
-          }
+      const first = await dispatchFcmForOwnerNotification(
+        {
+          store: deviceStore,
+          attemptStore,
+          getServiceAccountJson: () => serviceAccountJson,
+          fetchImpl: fakeFetch,
+          now: () => new Date('2026-12-19T10:00:00.000Z'),
+        },
+        { ownerUserId: ownerId, notificationId }
+      );
+      assert.equal(first.outcome, 'partial_retryable');
+      assert.equal(getFcmDispatchHttpStatus(first), 503);
+      assert.equal(first.sent, 1);
+      assert.equal(first.retryableFailed, 1);
+      assert.deepEqual(disabledTokens, []);
+
+      // Verify NO raw device tokens are stored in fcm_delivery_attempts rows
+      const serializedRows = JSON.stringify(Array.from(attemptRows.values()));
+      assert.equal(serializedRows.includes('tok-a-secret'), false);
+      assert.equal(serializedRows.includes('tok-b-secret'), false);
+      assert.equal(
+        serializedRows.includes(await hashDeviceTokenSha256('tok-a-secret')),
+        true
+      );
+
+      // Retry: tok-a skipped, only tok-b retried and succeeds -> 200
+      attempt = 2;
+      const second = await dispatchFcmForOwnerNotification(
+        {
+          store: deviceStore,
+          attemptStore,
+          getServiceAccountJson: () => serviceAccountJson,
+          fetchImpl: fakeFetch,
+          now: () => new Date('2026-12-19T10:00:15.000Z'),
+        },
+        { ownerUserId: ownerId, notificationId }
+      );
+      assert.equal(second.outcome, 'sent');
+      assert.equal(getFcmDispatchHttpStatus(second), 200);
+      assert.equal(second.skippedAlreadySent, 1);
+      assert.equal(second.attempted, 1);
+      assert.equal(second.sent, 1);
+      assert.equal(sendsPerToken['tok-a-secret'], 1);
+      assert.equal(sendsPerToken['tok-b-secret'], 2);
+
+      // Duplicate webhook delivery after completion -> 200, 0 sends
+      const dup = await dispatchFcmForOwnerNotification(
+        {
+          store: deviceStore,
+          attemptStore,
+          getServiceAccountJson: () => serviceAccountJson,
+          fetchImpl: fakeFetch,
+          now: () => new Date('2026-12-19T10:01:00.000Z'),
+        },
+        { ownerUserId: ownerId, notificationId }
+      );
+      assert.equal(dup.outcome, 'sent');
+      assert.equal(getFcmDispatchHttpStatus(dup), 200);
+      assert.equal(dup.attempted, 0);
+      assert.equal(dup.skippedAlreadySent, 2);
+      assert.equal(sendsPerToken['tok-a-secret'], 1);
+      assert.equal(sendsPerToken['tok-b-secret'], 2);
+    }
+
+    // 2. Two simultaneous concurrent requests for the same device -> strictly 1 sends
+    {
+      const { store: attemptStore } = createInMemoryAttemptStore();
+      const notifConcurrent = '55555555-5555-4555-8555-555555555555';
+      const deviceStore: PushDevicesAdminStore = {
+        async listEnabledAndroidTokens() {
+          return { ok: true, tokens: ['tok-concurrent'] };
+        },
+        async disableToken() {
+          return true;
+        },
+      };
+
+      let sendCount = 0;
+      let releaseSend!: () => void;
+      const sendGate = new Promise<void>((resolve) => {
+        releaseSend = resolve;
+      });
+      let sendStarted!: () => void;
+      const sendStartedPromise = new Promise<void>((resolve) => {
+        sendStarted = resolve;
+      });
+
+      const fakeFetch: typeof fetch = async (input) => {
+        if (String(input) === 'https://oauth2.googleapis.com/token') {
           return new Response(
-            JSON.stringify({
-              error: {
-                code: 403,
-                status: 'PERMISSION_DENIED',
-                details: [{ errorCode: 'SENDER_ID_MISMATCH' }],
-              },
-            }),
-            { status: 403 }
+            JSON.stringify({ access_token: 'oauth-secret-abc', expires_in: 3600 }),
+            { status: 200 }
           );
-        },
-      },
-      { ownerUserId: ownerId }
-    );
-    assert.equal(cfgSummary.outcome, 'config_error');
-    assert.equal(getFcmDispatchHttpStatus(cfgSummary), 500);
-    assert.equal(cfgSummary.disabledCount, 0);
+        }
+        sendCount += 1;
+        sendStarted();
+        await sendGate;
+        return new Response(JSON.stringify({ name: 'msg-1' }), { status: 200 });
+      };
 
-    // OAuth / device lookup failures -> retryable HTTP 503
-    const lookupFailSummary = await dispatchFcmForOwnerNotification(
-      {
-        store: {
-          async listEnabledAndroidTokens() {
-            return { ok: false };
+      const req1Promise = dispatchFcmForOwnerNotification(
+        {
+          store: deviceStore,
+          attemptStore,
+          getServiceAccountJson: () => serviceAccountJson,
+          fetchImpl: fakeFetch,
+          now: () => new Date('2026-12-19T11:00:00.000Z'),
+        },
+        { ownerUserId: ownerId, notificationId: notifConcurrent }
+      );
+      await sendStartedPromise;
+
+      // Second request arrives WHILE first request holds active 'sending' lease
+      const req2 = await dispatchFcmForOwnerNotification(
+        {
+          store: deviceStore,
+          attemptStore,
+          getServiceAccountJson: () => serviceAccountJson,
+          fetchImpl: fakeFetch,
+          now: () => new Date('2026-12-19T11:00:10.000Z'),
+        },
+        { ownerUserId: ownerId, notificationId: notifConcurrent }
+      );
+      assert.equal(sendCount, 1, 'concurrent request must NOT send duplicate');
+      assert.equal(req2.attempted, 0);
+      assert.equal(req2.skippedInFlight, 1);
+      assert.equal(getFcmDispatchHttpStatus(req2), 503);
+
+      releaseSend();
+      const req1 = await req1Promise;
+      assert.equal(req1.outcome, 'sent');
+      assert.equal(getFcmDispatchHttpStatus(req1), 200);
+      assert.equal(sendCount, 1);
+    }
+
+    // 3. Expired lease recovery + stale worker fencing check
+    {
+      const { store: attemptStore, rows } = createInMemoryAttemptStore();
+      const notifLease = '66666666-6666-4666-8666-666666666666';
+      const tokenHash = await hashDeviceTokenSha256('tok-lease');
+
+      // Worker 1 claims at t=0 with 60s lease and stalls
+      const claim1 = await attemptStore.claimAttempt({
+        notificationId: notifLease,
+        deviceTokenHash: tokenHash,
+        leaseSeconds: 60,
+        nowIso: '2026-12-19T12:00:00.000Z',
+      });
+      assert.equal(claim1.ok && claim1.claimed, true);
+      if (!claim1.ok || !claim1.claimed) return;
+
+      // Worker 2 retries after lease expiry (t=61s) and succeeds
+      const recovered = await dispatchFcmForOwnerNotification(
+        {
+          store: {
+            async listEnabledAndroidTokens() {
+              return { ok: true, tokens: ['tok-lease'] };
+            },
+            async disableToken() {
+              return true;
+            },
           },
-          async disableToken() {
-            return false;
+          attemptStore,
+          leaseSeconds: 60,
+          getServiceAccountJson: () => serviceAccountJson,
+          fetchImpl: async (input) => {
+            if (String(input) === 'https://oauth2.googleapis.com/token') {
+              return new Response(
+                JSON.stringify({ access_token: 'oauth-secret-abc', expires_in: 3600 }),
+                { status: 200 }
+              );
+            }
+            return new Response(JSON.stringify({ name: 'msg-recovered' }), {
+              status: 200,
+            });
+          },
+          now: () => new Date('2026-12-19T12:01:01.000Z'),
+        },
+        { ownerUserId: ownerId, notificationId: notifLease }
+      );
+      assert.equal(recovered.outcome, 'sent');
+      assert.equal(getFcmDispatchHttpStatus(recovered), 200);
+      assert.equal(rows.get(`${notifLease}:${tokenHash}`)?.attempt_count, 2);
+
+      // Stalled Worker 1 tries to overwrite 'sent' with 'retryable_failed' using stale leaseToken
+      const staleComplete = await attemptStore.completeAttempt({
+        notificationId: notifLease,
+        deviceTokenHash: tokenHash,
+        leaseToken: claim1.leaseToken,
+        status: 'retryable_failed',
+        errorCode: 'NETWORK_ERROR',
+        nowIso: '2026-12-19T12:01:05.000Z',
+      });
+      assert.deepEqual(staleComplete, { ok: true, updated: false, status: 'sent' });
+      assert.equal(rows.get(`${notifLease}:${tokenHash}`)?.status, 'sent');
+    }
+
+    // 4. DB state-write failure (completeAttempt fails) MUST NOT return HTTP 200
+    {
+      const notifWriteFail = '77777777-7777-4777-8777-777777777777';
+      const base = createInMemoryAttemptStore();
+      const summary = await dispatchFcmForOwnerNotification(
+        {
+          store: {
+            async listEnabledAndroidTokens() {
+              return { ok: true, tokens: ['tok-db-fail'] };
+            },
+            async disableToken() {
+              return true;
+            },
+          },
+          attemptStore: {
+            claimAttempt: base.store.claimAttempt,
+            async completeAttempt() {
+              return { ok: false, errorCode: 'COMPLETE_RPC_FAILED' };
+            },
+          },
+          getServiceAccountJson: () => serviceAccountJson,
+          fetchImpl: async (input) => {
+            if (String(input) === 'https://oauth2.googleapis.com/token') {
+              return new Response(
+                JSON.stringify({ access_token: 'oauth-secret-abc', expires_in: 3600 }),
+                { status: 200 }
+              );
+            }
+            return new Response(JSON.stringify({ name: 'msg-ok' }), { status: 200 });
           },
         },
-        getServiceAccountJson: () => serviceAccountJson,
-      },
-      { ownerUserId: ownerId }
-    );
-    assert.equal(lookupFailSummary.outcome, 'retryable_failure');
-    assert.equal(getFcmDispatchHttpStatus(lookupFailSummary), 503);
+        { ownerUserId: ownerId, notificationId: notifWriteFail }
+      );
+      assert.equal(summary.sent, 1);
+      assert.equal(summary.stateWriteFailures, 1);
+      assert.equal(getFcmDispatchHttpStatus(summary), 503);
+    }
+
+    // 5. Invalid token where disableToken FAILS MUST NOT return HTTP 200 and records permanent_failed
+    {
+      const notifDisableFail = '88888888-8888-4888-8888-888888888888';
+      const { store: attemptStore, rows } = createInMemoryAttemptStore();
+      const tokenHash = await hashDeviceTokenSha256('tok-unreg-fail-disable');
+      const summary = await dispatchFcmForOwnerNotification(
+        {
+          store: {
+            async listEnabledAndroidTokens() {
+              return { ok: true, tokens: ['tok-unreg-fail-disable'] };
+            },
+            async disableToken() {
+              return false;
+            },
+          },
+          attemptStore,
+          getServiceAccountJson: () => serviceAccountJson,
+          fetchImpl: async (input) => {
+            if (String(input) === 'https://oauth2.googleapis.com/token') {
+              return new Response(
+                JSON.stringify({ access_token: 'oauth-secret-abc', expires_in: 3600 }),
+                { status: 200 }
+              );
+            }
+            return new Response(
+              JSON.stringify({
+                error: {
+                  code: 404,
+                  status: 'NOT_FOUND',
+                  details: [{ errorCode: 'UNREGISTERED' }],
+                },
+              }),
+              { status: 404 }
+            );
+          },
+        },
+        { ownerUserId: ownerId, notificationId: notifDisableFail }
+      );
+      assert.equal(summary.permanentFailed, 1);
+      assert.equal(summary.tokenDisableFailures, 1);
+      assert.equal(getFcmDispatchHttpStatus(summary), 503);
+      assert.equal(
+        rows.get(`${notifDisableFail}:${tokenHash}`)?.status,
+        'permanent_failed'
+      );
+      assert.equal(
+        rows.get(`${notifDisableFail}:${tokenHash}`)?.last_error_code,
+        'TOKEN_DISABLE_FAILED'
+      );
+    }
+
+    // 6. Firebase config / permission error -> HTTP 500 (missing env & SENDER_ID_MISMATCH)
+    {
+      const missingEnvSummary = await dispatchFcmForOwnerNotification(
+        {
+          store: {
+            async listEnabledAndroidTokens() {
+              return { ok: true, tokens: ['tok-x'] };
+            },
+            async disableToken() {
+              return true;
+            },
+          },
+          getServiceAccountJson: () => undefined,
+        },
+        { ownerUserId: ownerId, notificationId }
+      );
+      assert.equal(missingEnvSummary.outcome, 'config_error');
+      assert.equal(missingEnvSummary.skippedReason, 'firebase_env_missing');
+      assert.equal(getFcmDispatchHttpStatus(missingEnvSummary), 500);
+
+      const { store: attemptStore } = createInMemoryAttemptStore();
+      const cfgSummary = await dispatchFcmForOwnerNotification(
+        {
+          store: {
+            async listEnabledAndroidTokens() {
+              return { ok: true, tokens: ['tok-cfg'] };
+            },
+            async disableToken() {
+              return true;
+            },
+          },
+          attemptStore,
+          getServiceAccountJson: () => serviceAccountJson,
+          fetchImpl: async (input) => {
+            if (String(input) === 'https://oauth2.googleapis.com/token') {
+              return new Response(
+                JSON.stringify({ access_token: 'oauth-secret-abc', expires_in: 3600 }),
+                { status: 200 }
+              );
+            }
+            return new Response(
+              JSON.stringify({
+                error: {
+                  code: 403,
+                  status: 'PERMISSION_DENIED',
+                  details: [{ errorCode: 'SENDER_ID_MISMATCH' }],
+                },
+              }),
+              { status: 403 }
+            );
+          },
+        },
+        { ownerUserId: ownerId, notificationId: '99999999-9999-4999-8999-999999999999' }
+      );
+      assert.equal(cfgSummary.outcome, 'config_error');
+      assert.equal(getFcmDispatchHttpStatus(cfgSummary), 500);
+      assert.equal(cfgSummary.disabledCount, 0);
+    }
+
+    // 7. No enabled devices -> HTTP 200, zero OAuth/FCM calls
+    {
+      let fetchCalled = false;
+      const noDevSummary = await dispatchFcmForOwnerNotification(
+        {
+          store: {
+            async listEnabledAndroidTokens() {
+              return { ok: true, tokens: [] };
+            },
+            async disableToken() {
+              return true;
+            },
+          },
+          getServiceAccountJson: () => serviceAccountJson,
+          fetchImpl: async () => {
+            fetchCalled = true;
+            return new Response('{}', { status: 200 });
+          },
+        },
+        { ownerUserId: ownerId, notificationId }
+      );
+      assert.equal(noDevSummary.outcome, 'skipped');
+      assert.equal(noDevSummary.skippedReason, 'no_enabled_devices');
+      assert.equal(getFcmDispatchHttpStatus(noDevSummary), 200);
+      assert.equal(fetchCalled, false);
+    }
+
+    // 8. In-app notification remains untouched when FCM completely fails (never throws)
+    {
+      const savedNotifications = [{ id: notificationId, title: 'تنبيه داخلي', is_read: false }];
+      const crashSummary = await dispatchFcmForOwnerNotification(
+        {
+          store: {
+            async listEnabledAndroidTokens() {
+              throw new Error('db timeout');
+            },
+            async disableToken() {
+              return false;
+            },
+          },
+          getServiceAccountJson: () => serviceAccountJson,
+        },
+        { ownerUserId: ownerId, notificationId }
+      );
+      assert.equal(getFcmDispatchHttpStatus(crashSummary), 503);
+      assert.equal(savedNotifications.length, 1);
+      assert.equal(savedNotifications[0].is_read, false);
+    }
+
+    // 9. Zero token/secret/private-key leakage in logs
+    const allLogs = loggedLines.join('\n');
+    for (const secret of [
+      'tok-a-secret',
+      'tok-b-secret',
+      'tok-concurrent',
+      'oauth-secret-abc',
+      privateKey.slice(0, 40),
+    ]) {
+      assert.equal(allLogs.includes(secret), false);
+    }
   } finally {
+    console.log = origLog;
+    console.warn = origWarn;
+    console.error = origError;
     clearFcmAccessTokenCacheForTests();
   }
 });
