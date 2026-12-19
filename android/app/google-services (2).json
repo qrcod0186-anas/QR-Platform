@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "1028356932833",
+    "project_id": "qreza-bc2db",
+    "storage_bucket": "qreza-bc2db.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1028356932833:android:d6af34c57d6fba349f23a0",
+        "android_client_info": {
+          "package_name": "com.manas.qreza"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBvFPthwfB6N64DQ7aKfuWHWD25wajI-Zc"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
