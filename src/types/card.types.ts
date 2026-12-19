@@ -45,26 +45,62 @@ export interface CardPrivacySettings {
   preferencesSyncedFromDb?: boolean;
 }
 
+export interface CarAlertTypeCatalogItem {
+  alertTypeKey: string;
+  titleAr: string;
+  helperAr: string | null;
+  isActive: boolean;
+  sortOrder: number;
+}
+
 export interface VehicleProfile {
+  ownerDisplayName?: string | null;
   vehicleLabel: string | null;
   vehicleColor: string | null;
   plateHint: string | null;
+  contactPhoneE164?: string | null;
+  whatsappPhoneE164?: string | null;
   showOwnerName: boolean;
   showVehicleLabel: boolean;
   showVehicleColor: boolean;
   showPlateHint: boolean;
   showPhone: boolean;
+  showWhatsapp?: boolean;
+  enabledAlertTypeKeys?: string[];
 }
 
 export interface CarVehicleProfileInput {
+  ownerDisplayName?: string;
   vehicleLabel: string;
   vehicleColor: string;
   plateHint: string;
+  contactPhone?: string;
+  whatsappPhone?: string;
+  contactPhoneE164?: string | null;
+  whatsappPhoneE164?: string | null;
   showOwnerName: boolean;
   showVehicleLabel: boolean;
   showVehicleColor: boolean;
   showPlateHint: boolean;
   showPhone: boolean;
+  showWhatsapp?: boolean;
+  enabledAlertTypeKeys?: string[];
+}
+
+export interface ValidatedCarVehicleProfileV2Input {
+  ownerDisplayName: string;
+  vehicleLabel: string;
+  vehicleColor: string;
+  plateHint: string;
+  contactPhoneE164: string | null;
+  whatsappPhoneE164: string | null;
+  showOwnerName: boolean;
+  showVehicleLabel: boolean;
+  showVehicleColor: boolean;
+  showPlateHint: boolean;
+  showPhone: boolean;
+  showWhatsapp: boolean;
+  enabledAlertTypeKeys: string[];
 }
 
 export interface CardReservation {

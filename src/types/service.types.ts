@@ -4,6 +4,7 @@ import type {
   CardNotificationPreferencesInput,
   CardReservation,
   CardTypeId,
+  CarAlertTypeCatalogItem,
   CarAlertVisitorDisplayCode,
   CarAlertVisitorSummary,
   CarCardVisitorBlock,
@@ -125,6 +126,22 @@ export interface DatabaseServicePort {
     cardId: string,
     profile: CarVehicleProfileInput
   ): Promise<ServiceResult<QrCard>>;
+  fetchCarAlertTypes(): Promise<ServiceResult<CarAlertTypeCatalogItem[]>>;
+  completeCarCardActivationV2(
+    cardId: string,
+    reservationId: string,
+    profile: CarVehicleProfileInput,
+    allowedAlertTypeKeys?: string[]
+  ): Promise<ServiceResult<QrCard>>;
+  updateCarVehicleProfileV2(
+    cardId: string,
+    profile: CarVehicleProfileInput
+  ): Promise<ServiceResult<QrCard>>;
+  saveCarAlertPreferences(
+    cardId: string,
+    enabledAlertTypeKeys: string[],
+    allowedAlertTypeKeys?: string[]
+  ): Promise<ServiceResult<string[]>>;
   pauseOwnedCard(cardId: string): Promise<ServiceResult<QrCard>>;
   resumeOwnedCard(cardId: string): Promise<ServiceResult<QrCard>>;
   deactivateOwnedCard(cardId: string): Promise<ServiceResult<QrCard>>;

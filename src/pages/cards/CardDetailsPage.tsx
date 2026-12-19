@@ -13,7 +13,10 @@ import {
   ShieldAlert,
   UserMinus,
 } from 'lucide-react';
-import { CarVehicleProfileForm } from '../../components/cards/CarVehicleProfileForm';
+import {
+  CarVehicleProfileForm,
+  type CarFormFeedbackBanner,
+} from '../../components/cards/CarVehicleProfileForm';
 import { CarVisitorAlertsSection } from '../../components/cards/CarVisitorAlertsSection';
 import { CardTypeIcon } from '../../components/cards/CardTypeIcon';
 import { AlertBanner } from '../../components/ui/AlertBanner';
@@ -23,8 +26,12 @@ import { EmptyState } from '../../components/ui/StateViews';
 import { SurfaceCard } from '../../components/ui/SurfaceCard';
 import { TextInput } from '../../components/ui/TextInput';
 import { ToggleSwitch } from '../../components/ui/ToggleSwitch';
+import { useCarAlertTypes } from '../../hooks/useCarAlertTypes';
 import { cardServiceRegistry } from '../../services/cards/cardServiceRegistry';
-import { databaseService } from '../../services/database/databaseService';
+import {
+  databaseService,
+  executeSaveCarEditV2,
+} from '../../services/database/databaseService';
 import type { CarVehicleProfileInput, QrCard } from '../../types/card.types';
 import type { AppRoute } from '../../types/navigation.types';
 import { cn } from '../../utils/cn';
@@ -57,6 +64,13 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
     title: string;
     message: string;
   } | null>(null);
+  const [editModalFeedback, setEditModalFeedback] = useState<CarFormFeedbackBanner | null>(
+    null
+  );
+  const [partialAlertRetryState, setPartialAlertRetryState] = useState<{
+    alertTypeKeys: string[];
+    allowedAlertTypeKeys: string[];
+  } | null>(null);
   type CardAccordionSection =
     | 'visibility'
     | 'notifications'
@@ -64,8 +78,20 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
     | 'lifecycle';
   const [openSection, setOpenSection] = useState<CardAccordionSection | null>(null);
 
+  const isVehicleCard = Boolean(
+    card && (card.type === 'vehicle' || card.serviceCode === 'car')
+  );
+  const {
+    alertTypes: carAlertTypes,
+    status: carAlertTypesStatus,
+    errorMessage: carAlertTypesError,
+    reloadAlertTypes: reloadCarAlertTypes,
+  } = useCarAlertTypes(isVehicleCard);
+
   useEffect(() => {
     setOpenSection(null);
+    setEditModalFeedback(null);
+    setPartialAlertRetryState(null);
   }, [card?.id]);
 
   const handleToggleSection = (section: CardAccordionSection) => {
@@ -87,8 +113,13 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
   const serviceTitle = card.serviceNameAr ?? serviceDef.titleAr;
   const effectiveStatus = resolveEffectiveCardStatus(card);
   const statusMeta = getCardStatusMeta(effectiveStatus, card.pauseReason);
-  const isVehicleCard = card.type === 'vehicle' || card.serviceCode === 'car';
   const vehicleProfile = card.vehicleProfile ?? null;
+
+  const openEditModal = () => {
+    setEditModalFeedback(null);
+    setPartialAlertRetryState(null);
+    setIsEditModalOpen(true);
+  };
 
   const handleCopySerial = async (value: string) => {
     try {
@@ -100,25 +131,100 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
     }
   };
 
-  const handleSaveCarProfile = async (input: CarVehicleProfileInput) => {
+  const handleRetryAlertPreferencesOnly = async (
+    targetKeys: string[],
+    allowedKeys: string[]
+  ) => {
     if (isBusy) return;
     setIsBusy(true);
-    setActionFeedback(null);
+    setEditModalFeedback(null);
     try {
-      const result = await databaseService.updateCarVehicleProfile(card.id, input);
-      if (result.ok) {
+      const alertResult = await databaseService.saveCarAlertPreferences(
+        card.id,
+        targetKeys,
+        allowedKeys
+      );
+      if (alertResult.ok) {
         await onCardsChanged();
+        setPartialAlertRetryState(null);
+        setEditModalFeedback(null);
         setIsEditModalOpen(false);
         setActionFeedback({
           type: 'success',
-          title: 'تم تحديث بيانات الكارت',
-          message: result.message,
+          title: 'تم تحديث بيانات الكارت وتفضيلات التنبيهات',
+          message: 'تم حفظ بيانات السيارة وتفضيلات أنواع التنبيهات بنجاح.',
         });
       } else {
+        setEditModalFeedback({
+          type: 'warning',
+          title: 'تم حفظ ملف السيارة، لكن تعذر حفظ أنواع التنبيهات',
+          message: alertResult.message,
+          actionLabel: 'إعادة محاولة حفظ التنبيهات',
+          onAction: () => void handleRetryAlertPreferencesOnly(targetKeys, allowedKeys),
+        });
+      }
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleSaveCarProfile = async (
+    input: CarVehicleProfileInput,
+    allowedAlertTypeKeys: string[]
+  ) => {
+    if (isBusy) return;
+
+    const selectedKeys = input.enabledAlertTypeKeys ?? [];
+
+    // If profile was already saved in the previous attempt and the user has not edited
+    // any profile field, retry only the failed alert preferences step.
+    if (partialAlertRetryState) {
+      await handleRetryAlertPreferencesOnly(selectedKeys, allowedAlertTypeKeys);
+      return;
+    }
+
+    setIsBusy(true);
+    setActionFeedback(null);
+    setEditModalFeedback(null);
+    try {
+      const saveResult = await executeSaveCarEditV2(
+        () => databaseService.updateCarVehicleProfileV2(card.id, input),
+        () =>
+          databaseService.saveCarAlertPreferences(
+            card.id,
+            selectedKeys,
+            allowedAlertTypeKeys
+          ),
+        onCardsChanged
+      );
+
+      if (saveResult.ok) {
+        setPartialAlertRetryState(null);
+        setEditModalFeedback(null);
+        setIsEditModalOpen(false);
         setActionFeedback({
-          type: result.errorCode === 'MIGRATION_REQUIRED' ? 'warning' : 'error',
+          type: 'success',
+          title: 'تم تحديث بيانات الكارت وتفضيلات التنبيهات',
+          message: saveResult.message,
+        });
+      } else if (saveResult.partialFailure) {
+        setPartialAlertRetryState({
+          alertTypeKeys: selectedKeys,
+          allowedAlertTypeKeys,
+        });
+        setEditModalFeedback({
+          type: 'warning',
+          title: 'تم حفظ بيانات الملف، لكن تعذر حفظ تفضيلات التنبيهات',
+          message: `${saveResult.message} اختياراتك ما زالت محفوظة في النموذج ويمكنك إعادة المحاولة الآن.`,
+          actionLabel: 'إعادة محاولة حفظ التنبيهات',
+          onAction: () =>
+            void handleRetryAlertPreferencesOnly(selectedKeys, allowedAlertTypeKeys),
+        });
+      } else {
+        setEditModalFeedback({
+          type: saveResult.errorCode === 'MIGRATION_REQUIRED' ? 'warning' : 'error',
           title: 'تعذر حفظ التعديلات',
-          message: result.message,
+          message: saveResult.message,
         });
       }
     } finally {
@@ -316,7 +422,7 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
             {statusMeta.canUserEdit && isVehicleCard && (
               <Button
                 variant="outline"
-                onClick={() => setIsEditModalOpen(true)}
+                onClick={openEditModal}
                 disabled={isBusy}
                 leadingIcon={<Edit3 className="h-4 w-4" aria-hidden="true" />}
               >
@@ -406,7 +512,7 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
           {statusMeta.canUserEdit && isVehicleCard && (
             <button
               type="button"
-              onClick={() => setIsEditModalOpen(true)}
+              onClick={openEditModal}
               className="text-xs font-bold text-[#E5C76B] hover:text-[#F3D578] hover:underline cursor-pointer"
             >
               تعديل
@@ -416,6 +522,12 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
 
         {vehicleProfile ? (
           <dl className="divide-y divide-[#D4AF37]/15 text-sm">
+            <div className="flex items-center justify-between gap-4 py-3">
+              <dt className="text-[#A69E88]">اسم المالك للعرض</dt>
+              <dd className="font-semibold text-[#F5F0E1]">
+                {vehicleProfile.ownerDisplayName ?? 'غير محدد'}
+              </dd>
+            </div>
             <div className="flex items-center justify-between gap-4 py-3">
               <dt className="text-[#A69E88]">اسم / وصف المركبة</dt>
               <dd className="font-semibold text-[#F5F0E1]">
@@ -432,6 +544,40 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
               <dt className="text-[#A69E88]">تلميح اللوحة</dt>
               <dd className="font-mono font-semibold text-[#F5F0E1] tabular-nums" dir="ltr">
                 {vehicleProfile.plateHint ?? 'غير محدد'}
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-4 py-3">
+              <dt className="text-[#A69E88]">رقم الهاتف للاتصال</dt>
+              <dd className="font-mono font-semibold text-[#F5F0E1] tabular-nums" dir="ltr">
+                {vehicleProfile.contactPhoneE164 ?? 'غير مضاف'}
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-4 py-3">
+              <dt className="text-[#A69E88]">رقم WhatsApp</dt>
+              <dd className="font-mono font-semibold text-[#F5F0E1] tabular-nums" dir="ltr">
+                {vehicleProfile.whatsappPhoneE164 ?? 'غير مضاف'}
+              </dd>
+            </div>
+            <div className="flex flex-col gap-2 py-3 sm:flex-row sm:items-start sm:justify-between">
+              <dt className="shrink-0 text-[#A69E88]">أنواع التنبيهات المفعّلة</dt>
+              <dd className="flex flex-wrap justify-end gap-1.5 text-xs">
+                {(vehicleProfile.enabledAlertTypeKeys ?? []).length === 0 ? (
+                  <span className="text-[#A69E88]">لا توجد أنواع مفعّلة</span>
+                ) : (
+                  (vehicleProfile.enabledAlertTypeKeys ?? []).map((key) => {
+                    const matched = carAlertTypes.find(
+                      (item) => item.alertTypeKey === key
+                    );
+                    return (
+                      <span
+                        key={key}
+                        className="rounded-lg border border-[#D4AF37]/30 bg-[#D4AF37]/10 px-2.5 py-1 font-semibold text-[#F3D578]"
+                      >
+                        {matched?.titleAr ?? key}
+                      </span>
+                    );
+                  })
+                )}
               </dd>
             </div>
           </dl>
@@ -533,9 +679,20 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
                       disabled
                     />
                     <ToggleSwitch
-                      label="إظهار خيار التواصل الهاتفي"
+                      label="إظهار زر الاتصال الهاتفي"
                       description="إتاحة التواصل المرتبط برقم الهاتف في صفحة المركبة."
-                      checked={vehicleProfile.showPhone}
+                      checked={Boolean(
+                        vehicleProfile.showPhone && vehicleProfile.contactPhoneE164
+                      )}
+                      onChange={() => {}}
+                      disabled
+                    />
+                    <ToggleSwitch
+                      label="إظهار زر WhatsApp"
+                      description="إتاحة التواصل عبر WhatsApp في صفحة المركبة."
+                      checked={Boolean(
+                        vehicleProfile.showWhatsapp && vehicleProfile.whatsappPhoneE164
+                      )}
                       onChange={() => {}}
                       disabled
                     />
@@ -780,16 +937,36 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
       <ModalSheet
         isOpen={isEditModalOpen}
         onClose={() => {
-          if (!isBusy) setIsEditModalOpen(false);
+          if (!isBusy) {
+            setIsEditModalOpen(false);
+            setEditModalFeedback(null);
+            setPartialAlertRetryState(null);
+          }
         }}
-        title="تعديل بيانات المركبة وإعدادات الظهور"
+        title="تعديل بيانات السيارة والتواصل والتنبيهات"
       >
         <CarVehicleProfileForm
           mode="edit"
           initialProfile={vehicleProfile}
+          alertTypes={carAlertTypes}
+          alertTypesStatus={carAlertTypesStatus}
+          alertTypesError={carAlertTypesError}
+          onRetryAlertTypes={() => void reloadCarAlertTypes()}
           isSubmitting={isBusy}
+          feedbackBanner={editModalFeedback}
+          onProfileFieldChanged={() => {
+            if (partialAlertRetryState) {
+              setPartialAlertRetryState(null);
+            }
+          }}
           onSubmit={handleSaveCarProfile}
-          onCancel={() => setIsEditModalOpen(false)}
+          onCancel={() => {
+            if (!isBusy) {
+              setIsEditModalOpen(false);
+              setEditModalFeedback(null);
+              setPartialAlertRetryState(null);
+            }
+          }}
         />
       </ModalSheet>
 

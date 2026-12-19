@@ -19,6 +19,7 @@ import { Button } from '../../components/ui/Button';
 import { SurfaceCard } from '../../components/ui/SurfaceCard';
 import { ToggleSwitch } from '../../components/ui/ToggleSwitch';
 import { useCameraScanner } from '../../hooks/useCameraScanner';
+import { useCarAlertTypes } from '../../hooks/useCarAlertTypes';
 import { databaseService } from '../../services/database/databaseService';
 import type {
   CardReservation,
@@ -57,6 +58,14 @@ export const AddCardPage: React.FC<AddCardPageProps> = ({
 
   const isReservingRef = useRef(false);
   const lastSubmittedTokenRef = useRef<{ token: string; at: number } | null>(null);
+
+  const isCarReservationActive = reservation?.serviceCode === 'car';
+  const {
+    alertTypes: carAlertTypes,
+    status: carAlertTypesStatus,
+    errorMessage: carAlertTypesError,
+    reloadAlertTypes: reloadCarAlertTypes,
+  } = useCarAlertTypes(isCarReservationActive);
 
   const reserveCard = useCallback(async (rawInput: string) => {
     if (isReservingRef.current) {
@@ -188,17 +197,21 @@ export const AddCardPage: React.FC<AddCardPageProps> = ({
     }
   };
 
-  const handleCompleteCarActivation = async (profileInput: CarVehicleProfileInput) => {
+  const handleCompleteCarActivation = async (
+    profileInput: CarVehicleProfileInput,
+    allowedAlertTypeKeys: string[]
+  ) => {
     if (!reservation || isCompleting) return;
 
     setIsCompleting(true);
     setActivationResult(null);
 
     try {
-      const result = await databaseService.completeCarCardActivation(
+      const result = await databaseService.completeCarCardActivationV2(
         reservation.cardId,
         reservation.reservationId,
-        profileInput
+        profileInput,
+        allowedAlertTypeKeys
       );
 
       if (result.ok && result.data) {
@@ -406,6 +419,10 @@ export const AddCardPage: React.FC<AddCardPageProps> = ({
           {reservation.serviceCode === 'car' ? (
             <CarVehicleProfileForm
               mode="activate"
+              alertTypes={carAlertTypes}
+              alertTypesStatus={carAlertTypesStatus}
+              alertTypesError={carAlertTypesError}
+              onRetryAlertTypes={() => void reloadCarAlertTypes()}
               isSubmitting={isCompleting}
               onSubmit={handleCompleteCarActivation}
               onCancel={() => void handleCancelReservation()}

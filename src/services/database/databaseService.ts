@@ -4,6 +4,7 @@ import type {
   CardNotificationPreferencesInput,
   CardReservation,
   CardStatus,
+  CarAlertTypeCatalogItem,
   CarAlertVisitorDisplayCode,
   CarAlertVisitorSummary,
   CarCardVisitorBlock,
@@ -13,21 +14,31 @@ import type {
   LiftCarVisitorBlockResult,
   QrCard,
   SubmitCarVisitorReportInput,
+  ValidatedCarVehicleProfileV2Input,
   VehicleProfile,
 } from '../../types/card.types';
 import type { DatabaseServicePort, ServiceErrorCode, ServiceResult } from '../../types/service.types';
-import { extractQrToken } from '../../utils/validators';
+import {
+  extractQrToken,
+  isValidE164Phone,
+  normalizeOptionalContactPhoneToE164,
+} from '../../utils/validators';
 import { supabase, supabaseConfigStatus } from '../supabase/supabaseClient';
 
 interface RpcVehicleProfileRow {
+  owner_display_name?: unknown;
   vehicle_label?: unknown;
   vehicle_color?: unknown;
   plate_hint?: unknown;
+  contact_phone_e164?: unknown;
+  whatsapp_phone_e164?: unknown;
   show_owner_name?: unknown;
   show_vehicle_label?: unknown;
   show_vehicle_color?: unknown;
   show_plate_hint?: unknown;
   show_phone?: unknown;
+  show_whatsapp?: unknown;
+  enabled_alert_type_keys?: unknown;
 }
 
 interface RpcMyCardRow {
@@ -110,21 +121,79 @@ function isMissingRpcError(codeRaw: string | undefined, messageRaw: string | und
   );
 }
 
-function parseVehicleProfile(raw: unknown): VehicleProfile | null {
-  if (raw === null || raw === undefined || !isPlainRecord(raw)) {
+function asCleanStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const unique = new Set<string>();
+  for (const item of value) {
+    if (typeof item === 'string') {
+      const cleaned = item.trim();
+      if (cleaned.length > 0) {
+        unique.add(cleaned);
+      }
+    }
+  }
+  return Array.from(unique);
+}
+
+function asSortOrder(value: unknown, fallback = 0): number {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value === 'string' && value.trim().length > 0) {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) {
+      return parsed;
+    }
+  }
+  return fallback;
+}
+
+export function parseVehicleProfile(raw: unknown): VehicleProfile | null {
+  if (raw === null || raw === undefined) {
     return null;
   }
 
-  const row = raw as RpcVehicleProfileRow;
+  let candidate: unknown = raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return null;
+    }
+    try {
+      candidate = JSON.parse(trimmed);
+    } catch {
+      return null;
+    }
+  }
+
+  if (!isPlainRecord(candidate)) {
+    return null;
+  }
+
+  const row = candidate as RpcVehicleProfileRow;
+  const rawContactPhone = asNullableString(row.contact_phone_e164);
+  const rawWhatsappPhone = asNullableString(row.whatsapp_phone_e164);
+  const contactPhoneE164 =
+    rawContactPhone && isValidE164Phone(rawContactPhone) ? rawContactPhone : null;
+  const whatsappPhoneE164 =
+    rawWhatsappPhone && isValidE164Phone(rawWhatsappPhone) ? rawWhatsappPhone : null;
+
   return {
+    ownerDisplayName: asNullableString(row.owner_display_name),
     vehicleLabel: asNullableString(row.vehicle_label),
     vehicleColor: asNullableString(row.vehicle_color),
     plateHint: asNullableString(row.plate_hint),
+    contactPhoneE164,
+    whatsappPhoneE164,
     showOwnerName: asBoolean(row.show_owner_name, false),
     showVehicleLabel: asBoolean(row.show_vehicle_label, false),
     showVehicleColor: asBoolean(row.show_vehicle_color, false),
     showPlateHint: asBoolean(row.show_plate_hint, false),
     showPhone: asBoolean(row.show_phone, false),
+    showWhatsapp: asBoolean(row.show_whatsapp, false),
+    enabledAlertTypeKeys: asCleanStringArray(row.enabled_alert_type_keys),
   };
 }
 
@@ -410,13 +479,35 @@ function mapRpcError(
   }
 
   if (
+    message.includes('alert_type') ||
+    message.includes('alert type') ||
+    message.includes('inactive alert') ||
+    message.includes('unknown alert') ||
+    message.includes('enabled_alert_type_keys')
+  ) {
+    return {
+      errorCode: 'INVALID_INPUT',
+      message:
+        'أحد أنواع التنبيهات المختارة غير نشط أو غير مسموح به. يرجى تحديث قائمة التنبيهات والمحاولة مجددًا.',
+    };
+  }
+
+  if (
+    message.includes('owner_display_name') ||
+    message.includes('contact_phone') ||
+    message.includes('whatsapp_phone') ||
+    message.includes('show_phone') ||
+    message.includes('show_whatsapp') ||
+    message.includes('e164') ||
+    message.includes('e.164') ||
     message.includes('vehicle_label') ||
     message.includes('invalid_input') ||
     message.includes('required')
   ) {
     return {
       errorCode: 'INVALID_INPUT',
-      message: 'بيانات الخدمة المدخلة غير مكتملة أو غير صالحة. يرجى مراجعة الحقول والمحاولة مجددًا.',
+      message:
+        'بيانات المركبة أو التواصل المدخلة غير مكتملة أو غير صالحة. يرجى مراجعة الحقول والمحاولة مجددًا.',
     };
   }
 
@@ -491,6 +582,163 @@ export function validateCarVehicleProfileInput(
       showPhone: Boolean(input.showPhone),
     },
     message: 'بيانات المركبة صالحة.',
+  };
+}
+
+export function validateEnabledCarAlertTypeKeys(
+  rawKeys: string[] | undefined,
+  allowedAlertTypeKeys?: string[]
+): ServiceResult<string[]> {
+  const uniqueKeys = asCleanStringArray(rawKeys ?? []);
+
+  if (allowedAlertTypeKeys !== undefined) {
+    const allowedSet = new Set(asCleanStringArray(allowedAlertTypeKeys));
+    const disallowed = uniqueKeys.filter((key) => !allowedSet.has(key));
+    if (disallowed.length > 0) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_INPUT',
+        message:
+          'تم اختيار نوع تنبيه غير نشط أو غير متوفر حاليًا. يرجى تحديث قائمة التنبيهات والمحاولة مرة أخرى.',
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    data: uniqueKeys,
+    message: 'مفاتيح التنبيهات صالحة.',
+  };
+}
+
+export function validateCarVehicleProfileV2Input(
+  input: CarVehicleProfileInput,
+  allowedAlertTypeKeys?: string[]
+): ServiceResult<ValidatedCarVehicleProfileV2Input> {
+  const ownerDisplayName = (input.ownerDisplayName ?? '').trim();
+  const vehicleLabel = input.vehicleLabel.trim();
+  const vehicleColor = input.vehicleColor.trim();
+  const plateHint = input.plateHint.trim();
+
+  if (ownerDisplayName.length < 2) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: 'اسم المالك للعرض مطلوب (حرفان على الأقل).',
+    };
+  }
+  if (ownerDisplayName.length > 100) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: 'اسم المالك للعرض يجب ألا يتجاوز 100 حرف.',
+    };
+  }
+
+  if (vehicleLabel.length < 2) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: 'اسم أو وصف المركبة مطلوب (حرفان على الأقل).',
+    };
+  }
+  if (vehicleLabel.length > 120) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: 'اسم أو وصف المركبة يجب ألا يتجاوز 120 حرفًا.',
+    };
+  }
+
+  if (vehicleColor.length > 40) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: 'لون المركبة يجب ألا يتجاوز 40 حرفًا.',
+    };
+  }
+  if (plateHint.length > 24) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: 'تلميح اللوحة يجب ألا يتجاوز 24 حرفًا.',
+    };
+  }
+
+  const phoneInput =
+    input.contactPhone !== undefined ? input.contactPhone : input.contactPhoneE164 ?? '';
+  const phoneNormalized = normalizeOptionalContactPhoneToE164(phoneInput, 'رقم الهاتف');
+  if (!phoneNormalized.ok) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: phoneNormalized.message,
+    };
+  }
+
+  const whatsappInput =
+    input.whatsappPhone !== undefined ? input.whatsappPhone : input.whatsappPhoneE164 ?? '';
+  const whatsappNormalized = normalizeOptionalContactPhoneToE164(
+    whatsappInput,
+    'رقم WhatsApp'
+  );
+  if (!whatsappNormalized.ok) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: whatsappNormalized.message,
+    };
+  }
+
+  const showPhone = Boolean(input.showPhone);
+  const showWhatsapp = Boolean(input.showWhatsapp);
+
+  if (showPhone && !phoneNormalized.value) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: 'لا يمكن تفعيل إظهار زر الاتصال دون إدخال رقم هاتف صالح.',
+    };
+  }
+
+  if (showWhatsapp && !whatsappNormalized.value) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: 'لا يمكن تفعيل إظهار زر WhatsApp دون إدخال رقم WhatsApp صالح.',
+    };
+  }
+
+  const alertKeysValidated = validateEnabledCarAlertTypeKeys(
+    input.enabledAlertTypeKeys,
+    allowedAlertTypeKeys
+  );
+  if (!alertKeysValidated.ok || !alertKeysValidated.data) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: alertKeysValidated.message,
+    };
+  }
+
+  return {
+    ok: true,
+    data: {
+      ownerDisplayName,
+      vehicleLabel,
+      vehicleColor,
+      plateHint,
+      contactPhoneE164: phoneNormalized.value,
+      whatsappPhoneE164: whatsappNormalized.value,
+      showOwnerName: Boolean(input.showOwnerName),
+      showVehicleLabel: Boolean(input.showVehicleLabel),
+      showVehicleColor: Boolean(input.showVehicleColor),
+      showPlateHint: Boolean(input.showPlateHint),
+      showPhone,
+      showWhatsapp,
+      enabledAlertTypeKeys: alertKeysValidated.data,
+    },
+    message: 'بيانات السيارة والتواصل صالحة.',
   };
 }
 
@@ -974,6 +1222,552 @@ export async function executeUpdateCarVehicleProfile(
       message: 'تعذر حفظ تعديلات المركبة حاليًا.',
     };
   }
+}
+
+export interface CarAlertTypesClientLike {
+  from: (table: string) => {
+    select: (columns: string) => {
+      eq: (column: string, value: boolean) => {
+        order: (
+          column: string,
+          opts?: { ascending?: boolean }
+        ) => PromiseLike<{
+          data: unknown[] | null;
+          error: { code?: string; message?: string } | null;
+        }>;
+      };
+    };
+  };
+}
+
+export function normalizeCarAlertTypeRow(raw: unknown): CarAlertTypeCatalogItem | null {
+  if (!isPlainRecord(raw)) {
+    return null;
+  }
+
+  const alertTypeKey = asNonEmptyString(raw.alert_type_key);
+  const titleAr = asNonEmptyString(raw.title_ar);
+  const isActive = raw.is_active === true;
+
+  if (!alertTypeKey || !titleAr || !isActive) {
+    return null;
+  }
+
+  return {
+    alertTypeKey,
+    titleAr,
+    helperAr: asNullableString(raw.helper_ar),
+    isActive: true,
+    sortOrder: asSortOrder(raw.sort_order, 0),
+  };
+}
+
+export async function executeFetchCarAlertTypes(
+  client: CarAlertTypesClientLike | null
+): Promise<ServiceResult<CarAlertTypeCatalogItem[]>> {
+  if (!client) {
+    return {
+      ok: false,
+      errorCode: 'ENV_NOT_CONFIGURED',
+      message:
+        supabaseConfigStatus.message ??
+        'إعدادات الاتصال بقاعدة بيانات Supabase غير مكتملة.',
+    };
+  }
+
+  try {
+    const { data, error } = await client
+      .from('car_alert_types')
+      .select('alert_type_key, title_ar, helper_ar, is_active, sort_order')
+      .eq('is_active', true)
+      .order('sort_order', { ascending: true });
+
+    if (error) {
+      const code = (error.code ?? '').toUpperCase();
+      const message = error.message ?? '';
+
+      if (isNetworkErrorMessage(message)) {
+        return {
+          ok: false,
+          errorCode: 'NETWORK_ERROR',
+          message: 'تعذر الاتصال بالخادم لتحميل أنواع التنبيهات. تحقق من الإنترنت وحاول مجددًا.',
+        };
+      }
+      if (
+        code === '42501' ||
+        message.toLowerCase().includes('permission') ||
+        message.toLowerCase().includes('row-level security')
+      ) {
+        return {
+          ok: false,
+          errorCode: 'RPC_ACCESS_DENIED',
+          message: 'تعذر الوصول إلى قائمة أنواع التنبيهات بسبب صلاحيات القراءة.',
+        };
+      }
+      return {
+        ok: false,
+        errorCode: 'RPC_ERROR',
+        message: 'تعذر تحميل أنواع تنبيهات السيارة حاليًا. يرجى المحاولة مرة أخرى.',
+      };
+    }
+
+    const byKey = new Map<string, CarAlertTypeCatalogItem>();
+    for (const row of data ?? []) {
+      const normalized = normalizeCarAlertTypeRow(row);
+      if (normalized && !byKey.has(normalized.alertTypeKey)) {
+        byKey.set(normalized.alertTypeKey, normalized);
+      }
+    }
+
+    const items = Array.from(byKey.values()).sort((a, b) => {
+      if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+      return a.alertTypeKey.localeCompare(b.alertTypeKey);
+    });
+
+    return {
+      ok: true,
+      data: items,
+      message:
+        items.length === 0
+          ? 'لا توجد أنواع تنبيهات نشطة حاليًا.'
+          : 'تم تحميل أنواع التنبيهات بنجاح.',
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    return {
+      ok: false,
+      errorCode: isNetworkErrorMessage(msg) ? 'NETWORK_ERROR' : 'UNKNOWN',
+      message: isNetworkErrorMessage(msg)
+        ? 'تعذر الاتصال بالخادم لتحميل أنواع التنبيهات. تحقق من الإنترنت.'
+        : 'حدث خطأ غير متوقع أثناء تحميل أنواع التنبيهات.',
+    };
+  }
+}
+
+/**
+ * Step 2 (V2) of two-step QR activation for `service_code === 'car'`.
+ * Calls `public.complete_card_activation_car_v2` with exact parameter names,
+ * saving owner display info, vehicle info, optional E.164 contact channels,
+ * visibility flags, and enabled alert type keys atomically.
+ */
+export async function executeCompleteCarCardActivationV2(
+  client: DatabaseRpcClientLike | null,
+  cardId: string,
+  reservationId: string,
+  profileInput: CarVehicleProfileInput,
+  fetchOwnedCardsFn: () => Promise<ServiceResult<QrCard[]>>,
+  allowedAlertTypeKeys?: string[]
+): Promise<ServiceResult<QrCard>> {
+  const validated = validateCarVehicleProfileV2Input(profileInput, allowedAlertTypeKeys);
+  if (!validated.ok || !validated.data) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: validated.message,
+    };
+  }
+
+  const authCheck = await ensureAuthenticatedRpcClient(client);
+  if (!authCheck.ok || !client) {
+    return {
+      ok: false,
+      errorCode: authCheck.errorCode,
+      message: authCheck.message,
+    };
+  }
+
+  const profile = validated.data;
+
+  try {
+    const { data, error } = await client.rpc('complete_card_activation_car_v2', {
+      p_card_id: cardId,
+      p_reservation_id: reservationId,
+      p_owner_display_name: profile.ownerDisplayName,
+      p_vehicle_label: profile.vehicleLabel,
+      p_vehicle_color: profile.vehicleColor || null,
+      p_plate_hint: profile.plateHint || null,
+      p_contact_phone_e164: profile.contactPhoneE164,
+      p_whatsapp_phone_e164: profile.whatsappPhoneE164,
+      p_show_owner_name: profile.showOwnerName,
+      p_show_vehicle_label: profile.showVehicleLabel,
+      p_show_vehicle_color: profile.showVehicleColor,
+      p_show_plate_hint: profile.showPlateHint,
+      p_show_phone: profile.showPhone,
+      p_show_whatsapp: profile.showWhatsapp,
+      p_enabled_alert_type_keys: profile.enabledAlertTypeKeys,
+    });
+
+    if (error) {
+      const mapped = mapRpcError(error.code, error.message, 'حفظ بيانات السيارة وتفعيل الكارت');
+      return {
+        ok: false,
+        errorCode: mapped.errorCode,
+        message: mapped.message,
+      };
+    }
+
+    const unwrapped = unwrapRpcPayload(data);
+    if (!unwrapped) {
+      return {
+        ok: false,
+        errorCode: 'RPC_INVALID_RESPONSE',
+        message: 'لم يؤكد الخادم إتمام التفعيل وحفظ بيانات السيارة.',
+      };
+    }
+
+    const payloadError = extractFailureFromPayload(
+      unwrapped,
+      'حفظ بيانات السيارة وتفعيل الكارت'
+    );
+    if (payloadError) {
+      return {
+        ok: false,
+        errorCode: payloadError.errorCode,
+        message: payloadError.message,
+      };
+    }
+
+    const candidateRecord = isPlainRecord(unwrapped.card)
+      ? unwrapped.card
+      : isPlainRecord(unwrapped.data)
+        ? unwrapped.data
+        : unwrapped;
+
+    const mappedDirectCard = mapRpcRowToQrCard(candidateRecord);
+    if (mappedDirectCard) {
+      if (mappedDirectCard.status !== 'active') {
+        return {
+          ok: false,
+          errorCode: 'CARD_UNAVAILABLE',
+          message: 'لم تتحول حالة الكارت إلى مفعّل بعد حفظ البيانات.',
+        };
+      }
+      return {
+        ok: true,
+        data: mappedDirectCard,
+        message: 'تم حفظ بيانات السيارة وتفعيل الكارت بنجاح.',
+      };
+    }
+
+    const explicitSuccess =
+      unwrapped.ok === true ||
+      unwrapped.success === true ||
+      unwrapped.activated === true ||
+      asNonEmptyString(candidateRecord.status) === 'active';
+
+    const returnedCardId =
+      asNonEmptyString(candidateRecord.card_id) ?? asNonEmptyString(candidateRecord.id) ?? cardId;
+
+    if (!explicitSuccess) {
+      return {
+        ok: false,
+        errorCode: 'RPC_INVALID_RESPONSE',
+        message: 'استجابة الخادم لم تؤكد إتمام التفعيل بعد حفظ البيانات.',
+      };
+    }
+
+    const cardsResult = await fetchOwnedCardsFn();
+    if (!cardsResult.ok) {
+      return {
+        ok: false,
+        errorCode: cardsResult.errorCode ?? 'RPC_INVALID_RESPONSE',
+        message: 'تعذر التحقق من الكارت المفعّل عبر قائمة كروتك.',
+      };
+    }
+
+    const matchedCard = (cardsResult.data ?? []).find((c) => c.id === returnedCardId);
+    if (!matchedCard || matchedCard.status !== 'active') {
+      return {
+        ok: false,
+        errorCode: 'RPC_INVALID_RESPONSE',
+        message: 'لم يؤكد الخادم ظهور الكارت ككارت مفعّل في حسابك.',
+      };
+    }
+
+    return {
+      ok: true,
+      data: matchedCard,
+      message: 'تم حفظ بيانات السيارة وتفعيل الكارت بنجاح.',
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    return {
+      ok: false,
+      errorCode: isNetworkErrorMessage(msg) ? 'NETWORK_ERROR' : 'RPC_ERROR',
+      message: isNetworkErrorMessage(msg)
+        ? 'تعذر الاتصال بالخادم لحفظ البيانات وتفعيل الكارت. تحقق من الإنترنت.'
+        : 'حدث خطأ غير متوقع أثناء إتمام التفعيل.',
+    };
+  }
+}
+
+/**
+ * Updates car profile fields, contact numbers, and visibility flags via
+ * `public.update_my_car_profile_v2`. Note: does NOT save alert type preferences.
+ */
+export async function executeUpdateCarVehicleProfileV2(
+  client: DatabaseRpcClientLike | null,
+  cardId: string,
+  profileInput: CarVehicleProfileInput,
+  fetchOwnedCardsFn: () => Promise<ServiceResult<QrCard[]>>
+): Promise<ServiceResult<QrCard>> {
+  const validated = validateCarVehicleProfileV2Input(profileInput);
+  if (!validated.ok || !validated.data) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: validated.message,
+    };
+  }
+
+  const authCheck = await ensureAuthenticatedRpcClient(client);
+  if (!authCheck.ok || !client) {
+    return {
+      ok: false,
+      errorCode: authCheck.errorCode,
+      message: authCheck.message,
+    };
+  }
+
+  const profile = validated.data;
+
+  try {
+    const { data, error } = await client.rpc('update_my_car_profile_v2', {
+      p_card_id: cardId,
+      p_owner_display_name: profile.ownerDisplayName,
+      p_vehicle_label: profile.vehicleLabel,
+      p_vehicle_color: profile.vehicleColor || null,
+      p_plate_hint: profile.plateHint || null,
+      p_contact_phone_e164: profile.contactPhoneE164,
+      p_whatsapp_phone_e164: profile.whatsappPhoneE164,
+      p_show_owner_name: profile.showOwnerName,
+      p_show_vehicle_label: profile.showVehicleLabel,
+      p_show_vehicle_color: profile.showVehicleColor,
+      p_show_plate_hint: profile.showPlateHint,
+      p_show_phone: profile.showPhone,
+      p_show_whatsapp: profile.showWhatsapp,
+    });
+
+    if (error) {
+      const mapped = mapRpcError(error.code, error.message, 'تحديث بيانات السيارة');
+      return {
+        ok: false,
+        errorCode: mapped.errorCode,
+        message: mapped.message,
+      };
+    }
+
+    const unwrapped = unwrapRpcPayload(data);
+    if (unwrapped) {
+      const payloadError = extractFailureFromPayload(unwrapped, 'تحديث بيانات السيارة');
+      if (payloadError) {
+        return {
+          ok: false,
+          errorCode: payloadError.errorCode,
+          message: payloadError.message,
+        };
+      }
+      const candidate = isPlainRecord(unwrapped.card)
+        ? unwrapped.card
+        : isPlainRecord(unwrapped.data)
+          ? unwrapped.data
+          : unwrapped;
+      const directCard = mapRpcRowToQrCard(candidate);
+      if (directCard) {
+        return {
+          ok: true,
+          data: directCard,
+          message: 'تم حفظ تعديلات بيانات السيارة بنجاح.',
+        };
+      }
+    }
+
+    const cardsResult = await fetchOwnedCardsFn();
+    if (!cardsResult.ok) {
+      return {
+        ok: false,
+        errorCode: cardsResult.errorCode ?? 'RPC_ERROR',
+        message: 'تم الحفظ لكن تعذر تحديث عرض الكارت حاليًا.',
+      };
+    }
+
+    const matched = (cardsResult.data ?? []).find((c) => c.id === cardId);
+    if (!matched) {
+      return {
+        ok: false,
+        errorCode: 'RPC_INVALID_RESPONSE',
+        message: 'لم يتم العثور على الكارت بعد التحديث.',
+      };
+    }
+
+    return {
+      ok: true,
+      data: matched,
+      message: 'تم حفظ تعديلات بيانات السيارة بنجاح.',
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    return {
+      ok: false,
+      errorCode: isNetworkErrorMessage(msg) ? 'NETWORK_ERROR' : 'RPC_ERROR',
+      message: isNetworkErrorMessage(msg)
+        ? 'تعذر الاتصال بالخادم لتحديث بيانات السيارة. تحقق من الإنترنت.'
+        : 'تعذر تحديث بيانات السيارة حاليًا.',
+    };
+  }
+}
+
+/**
+ * Independently saves allowed alert type keys for an owned car card via
+ * `public.save_my_car_alert_preferences`.
+ */
+export async function executeSaveCarAlertPreferences(
+  client: DatabaseRpcClientLike | null,
+  cardId: string,
+  enabledAlertTypeKeys: string[],
+  allowedAlertTypeKeys?: string[]
+): Promise<ServiceResult<string[]>> {
+  const cleanCardId = cardId.trim();
+  if (!cleanCardId) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: 'معرّف الكارت مطلوب لحفظ تفضيلات التنبيهات.',
+    };
+  }
+
+  const keysValidated = validateEnabledCarAlertTypeKeys(
+    enabledAlertTypeKeys,
+    allowedAlertTypeKeys
+  );
+  if (!keysValidated.ok || !keysValidated.data) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: keysValidated.message,
+    };
+  }
+
+  const authCheck = await ensureAuthenticatedRpcClient(client);
+  if (!authCheck.ok || !client) {
+    return {
+      ok: false,
+      errorCode: authCheck.errorCode,
+      message: authCheck.message,
+    };
+  }
+
+  try {
+    const { data, error } = await client.rpc('save_my_car_alert_preferences', {
+      p_card_id: cleanCardId,
+      p_enabled_alert_type_keys: keysValidated.data,
+    });
+
+    if (error) {
+      const mapped = mapRpcError(
+        error.code,
+        error.message,
+        'حفظ تفضيلات أنواع التنبيهات'
+      );
+      return {
+        ok: false,
+        errorCode: mapped.errorCode,
+        message: mapped.message,
+      };
+    }
+
+    const unwrapped = unwrapRpcPayload(data);
+    if (unwrapped) {
+      const payloadError = extractFailureFromPayload(
+        unwrapped,
+        'حفظ تفضيلات أنواع التنبيهات'
+      );
+      if (payloadError) {
+        return {
+          ok: false,
+          errorCode: payloadError.errorCode,
+          message: payloadError.message,
+        };
+      }
+    }
+
+    return {
+      ok: true,
+      data: keysValidated.data,
+      message: 'تم حفظ تفضيلات أنواع التنبيهات بنجاح.',
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    return {
+      ok: false,
+      errorCode: isNetworkErrorMessage(msg) ? 'NETWORK_ERROR' : 'RPC_ERROR',
+      message: isNetworkErrorMessage(msg)
+        ? 'تعذر الاتصال بالخادم لحفظ تفضيلات أنواع التنبيهات. تحقق من الإنترنت.'
+        : 'تعذر حفظ تفضيلات أنواع التنبيهات حاليًا.',
+    };
+  }
+}
+
+export interface SaveCarEditV2Result {
+  ok: boolean;
+  profileSaved: boolean;
+  alertPrefsSaved: boolean;
+  partialFailure: boolean;
+  errorCode?: ServiceErrorCode;
+  data?: QrCard;
+  message: string;
+}
+
+/**
+ * Orchestrates the two independent car edit calls (`update_my_car_profile_v2`
+ * followed by `save_my_car_alert_preferences`), reporting partial failure clearly
+ * if the profile update succeeds while saving alert preferences fails.
+ */
+export async function executeSaveCarEditV2(
+  updateProfileFn: () => Promise<ServiceResult<QrCard>>,
+  saveAlertPrefsFn: () => Promise<ServiceResult<string[]>>,
+  reloadCardsFn?: () => Promise<boolean>
+): Promise<SaveCarEditV2Result> {
+  const profileResult = await updateProfileFn();
+  if (!profileResult.ok) {
+    return {
+      ok: false,
+      profileSaved: false,
+      alertPrefsSaved: false,
+      partialFailure: false,
+      errorCode: profileResult.errorCode,
+      message: profileResult.message,
+    };
+  }
+
+  const alertPrefsResult = await saveAlertPrefsFn();
+  if (!alertPrefsResult.ok) {
+    if (reloadCardsFn) {
+      await reloadCardsFn();
+    }
+    return {
+      ok: false,
+      profileSaved: true,
+      alertPrefsSaved: false,
+      partialFailure: true,
+      errorCode: alertPrefsResult.errorCode,
+      data: profileResult.data,
+      message: `تم حفظ بيانات ملف السيارة بنجاح، لكن تعذر حفظ تفضيلات أنواع التنبيهات: ${alertPrefsResult.message}`,
+    };
+  }
+
+  if (reloadCardsFn) {
+    await reloadCardsFn();
+  }
+
+  return {
+    ok: true,
+    profileSaved: true,
+    alertPrefsSaved: true,
+    partialFailure: false,
+    data: profileResult.data,
+    message: 'تم حفظ بيانات السيارة وتفضيلات أنواع التنبيهات بنجاح.',
+  };
 }
 
 export type CardLifecycleAction = 'pause' | 'resume' | 'deactivate' | 'relinquish';
@@ -2548,6 +3342,53 @@ class SupabaseDatabaseService implements DatabaseServicePort {
       cardId,
       profile,
       () => this.fetchOwnedCards()
+    );
+  }
+
+  async fetchCarAlertTypes(): Promise<ServiceResult<CarAlertTypeCatalogItem[]>> {
+    return executeFetchCarAlertTypes(
+      supabase as unknown as CarAlertTypesClientLike | null
+    );
+  }
+
+  async completeCarCardActivationV2(
+    cardId: string,
+    reservationId: string,
+    profile: CarVehicleProfileInput,
+    allowedAlertTypeKeys?: string[]
+  ): Promise<ServiceResult<QrCard>> {
+    return executeCompleteCarCardActivationV2(
+      supabase as unknown as DatabaseRpcClientLike | null,
+      cardId,
+      reservationId,
+      profile,
+      () => this.fetchOwnedCards(),
+      allowedAlertTypeKeys
+    );
+  }
+
+  async updateCarVehicleProfileV2(
+    cardId: string,
+    profile: CarVehicleProfileInput
+  ): Promise<ServiceResult<QrCard>> {
+    return executeUpdateCarVehicleProfileV2(
+      supabase as unknown as DatabaseRpcClientLike | null,
+      cardId,
+      profile,
+      () => this.fetchOwnedCards()
+    );
+  }
+
+  async saveCarAlertPreferences(
+    cardId: string,
+    enabledAlertTypeKeys: string[],
+    allowedAlertTypeKeys?: string[]
+  ): Promise<ServiceResult<string[]>> {
+    return executeSaveCarAlertPreferences(
+      supabase as unknown as DatabaseRpcClientLike | null,
+      cardId,
+      enabledAlertTypeKeys,
+      allowedAlertTypeKeys
     );
   }
 

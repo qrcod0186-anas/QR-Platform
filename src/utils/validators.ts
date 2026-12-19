@@ -132,3 +132,94 @@ export function normalizePhoneToE164(rawPhone: string): string | null {
 
   return candidate;
 }
+
+function normalizeArabicDigits(raw: string): string {
+  return raw
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+}
+
+export function isValidE164Phone(value: string | null | undefined): boolean {
+  if (typeof value !== 'string') return false;
+  return /^\+[1-9]\d{7,14}$/.test(value.trim());
+}
+
+export type OptionalPhoneNormalizeResult =
+  | { ok: true; value: string | null }
+  | { ok: false; message: string };
+
+/**
+ * Safely normalizes an optional contact or WhatsApp phone number to strict E.164.
+ * - Accepts Egyptian mobile numbers in local (010/011/012/015 + 8 digits),
+ *   country-prefixed without plus (201[0125] + 8 digits), or international (+20 / 0020) formats.
+ * - Accepts any valid international number starting with `+` or `00` without altering
+ *   foreign country codes.
+ * - Converts Arabic-Indic digits (٠-٩) before validation.
+ * - Returns `{ ok: true, value: null }` when empty.
+ */
+export function normalizeOptionalContactPhoneToE164(
+  rawPhone: string | null | undefined,
+  fieldLabel = 'رقم الهاتف'
+): OptionalPhoneNormalizeResult {
+  const ascii = normalizeArabicDigits(rawPhone ?? '');
+  const stripped = ascii.trim().replace(/[\s\-().]/g, '');
+
+  if (!stripped) {
+    return { ok: true, value: null };
+  }
+
+  if (stripped.startsWith('00')) {
+    const intl = `+${stripped.slice(2)}`;
+    if (/^\+2001[0125]\d{8}$/.test(intl)) {
+      return {
+        ok: false,
+        message: `${fieldLabel} غير صالح: احذف الصفر الزائد بعد كود مصر (+20).`,
+      };
+    }
+    if (/^\+[1-9]\d{7,14}$/.test(intl)) {
+      return { ok: true, value: intl };
+    }
+    return {
+      ok: false,
+      message: `${fieldLabel} غير صالح. تأكد من إدخال رقم دولي صحيح بصيغة E.164.`,
+    };
+  }
+
+  if (stripped.startsWith('+')) {
+    if (/^\+2001[0125]\d{8}$/.test(stripped)) {
+      return {
+        ok: false,
+        message: `${fieldLabel} غير صالح: احذف الصفر الزائد بعد كود مصر (+20).`,
+      };
+    }
+    if (/^\+[1-9]\d{7,14}$/.test(stripped)) {
+      return { ok: true, value: stripped };
+    }
+    return {
+      ok: false,
+      message: `${fieldLabel} غير صالح. تأكد من كتابة الرقم بصيغة دولية صحيحة مثل +201012345678.`,
+    };
+  }
+
+  if (!/^\d+$/.test(stripped)) {
+    return {
+      ok: false,
+      message: `${fieldLabel} يجب أن يحتوي على أرقام فقط (مع + اختياريًا للكود الدولي).`,
+    };
+  }
+
+  // Egyptian mobile local format: 010/011/012/015 + 8 digits
+  if (/^01[0125]\d{8}$/.test(stripped)) {
+    return { ok: true, value: `+20${stripped.slice(1)}` };
+  }
+
+  // Egyptian mobile with country code missing leading '+': 201[0125] + 8 digits
+  if (/^201[0125]\d{8}$/.test(stripped)) {
+    return { ok: true, value: `+${stripped}` };
+  }
+
+  return {
+    ok: false,
+    message: `صيغة ${fieldLabel} غير واضحة. أدخل رقمًا مصريًا صحيحًا (مثل 01012345678) أو رقمًا دوليًا يبدأ بكود الدولة (مثل +9665XXXXXXXX).`,
+  };
+}
