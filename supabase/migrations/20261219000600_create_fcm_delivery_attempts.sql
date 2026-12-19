@@ -110,6 +110,7 @@ ALTER TABLE public.fcm_delivery_attempts ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.fcm_delivery_attempts FROM PUBLIC;
 REVOKE ALL ON TABLE public.fcm_delivery_attempts FROM anon;
 REVOKE ALL ON TABLE public.fcm_delivery_attempts FROM authenticated;
+REVOKE ALL ON TABLE public.fcm_delivery_attempts FROM service_role;
 
 GRANT SELECT, INSERT, UPDATE ON TABLE public.fcm_delivery_attempts TO service_role;
 
@@ -357,8 +358,11 @@ BEGIN
     RAISE EXCEPTION 'Post-check failed: anon/authenticated must NOT have privileges on public.fcm_delivery_attempts.';
   END IF;
 
-  IF pg_catalog.has_table_privilege('service_role', 'public.fcm_delivery_attempts', 'DELETE') THEN
-    RAISE EXCEPTION 'Post-check failed: service_role does not need DELETE on public.fcm_delivery_attempts.';
+  IF pg_catalog.has_table_privilege('service_role', 'public.fcm_delivery_attempts', 'DELETE')
+     OR pg_catalog.has_table_privilege('service_role', 'public.fcm_delivery_attempts', 'TRUNCATE')
+     OR pg_catalog.has_table_privilege('service_role', 'public.fcm_delivery_attempts', 'REFERENCES')
+     OR pg_catalog.has_table_privilege('service_role', 'public.fcm_delivery_attempts', 'TRIGGER') THEN
+    RAISE EXCEPTION 'Post-check failed: service_role has excess table privileges on public.fcm_delivery_attempts.';
   END IF;
 
   IF pg_catalog.has_function_privilege('anon', v_claim_proc, 'EXECUTE')
