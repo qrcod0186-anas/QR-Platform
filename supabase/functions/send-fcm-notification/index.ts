@@ -1,18 +1,25 @@
 // Supabase Edge Function: send-fcm-notification
 // PREPARED ONLY — DO NOT DEPLOY AUTOMATICALLY.
 //
-// Trigger options (server-to-server ONLY — never called directly by mobile/web clients):
-//   1. Supabase Database Webhook on INSERT into public.owner_notifications
-//      with header: x-qreza-webhook-secret: <FCM_INTERNAL_WEBHOOK_SECRET>
-//   2. Internal call from submit-car-visitor-alert after inserting owner_notifications
-//      using either Authorization: Bearer <SUPABASE_SERVICE_ROLE_KEY> or
-//      x-qreza-webhook-secret: <FCM_INTERNAL_WEBHOOK_SECRET>.
+// Gateway JWT verification:
+//   - Configured in supabase/config.toml with `verify_jwt = false`
+//     (or deploy later with `--no-verify-jwt`).
+//   - Why: Supabase Database Webhooks do NOT attach a Supabase JWT by default;
+//     leaving `verify_jwt = true` causes the gateway to reject webhook calls
+//     with HTTP 401 before `x-qreza-webhook-secret` is ever inspected.
+//   - Protection: Fail-closed internal auth inside this handler requires EITHER:
+//       1. `x-qreza-webhook-secret` matching `FCM_INTERNAL_WEBHOOK_SECRET`
+//          (minimum 16 chars, constant-time comparison), OR
+//       2. `Authorization: Bearer <SUPABASE_SERVICE_ROLE_KEY>`
+//          (constant-time comparison).
+//     All anon/user/unauthenticated requests are rejected with HTTP 401.
+//     This endpoint is NEVER open for public sending.
 //
 // Required Supabase Secrets (set via Dashboard / CLI — never commit values):
 //   - SUPABASE_URL (provided automatically by Supabase)
 //   - SUPABASE_SERVICE_ROLE_KEY (provided automatically by Supabase)
 //   - FIREBASE_SERVICE_ACCOUNT_JSON (full Service Account JSON from Firebase Console)
-//   - FCM_INTERNAL_WEBHOOK_SECRET (random high-entropy secret for internal calls/webhooks)
+//   - FCM_INTERNAL_WEBHOOK_SECRET (random high-entropy secret, >= 16 chars)
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import {

@@ -609,4 +609,464 @@ test('FCM static checks: Android config, no fake google-services.json, no client
   assert.equal(migrationSql.includes('PRIVATE KEY'), false);
   assert.equal(migrationSql.includes('service_account'), false);
   assert.equal(migrationSql.includes('DROP POLICY'), false);
+
+  // verify_jwt config for Database Webhook compatibility + fail-closed auth
+  const configToml = readFileSync(path.join(root, 'supabase/config.toml'), 'utf8');
+  assert.equal(configToml.includes('[functions.send-fcm-notification]'), true);
+  assert.equal(configToml.includes('verify_jwt = false'), true);
+
+  const senderFn = readFileSync(
+    path.join(root, 'supabase/functions/send-fcm-notification/index.ts'),
+    'utf8'
+  );
+  assert.equal(senderFn.includes('constantTimeEqual'), true);
+  assert.equal(senderFn.includes('x-qreza-webhook-secret'), true);
+  assert.equal(senderFn.includes('FCM_INTERNAL_WEBHOOK_SECRET'), true);
+  assert.equal(senderFn.includes('Access-Control-Allow-Origin'), false);
+});
+
+test('FCM error classification: does NOT disable tokens on bare 404, generic NOT_FOUND, SENDER_ID_MISMATCH, auth/config, or transient errors', async () => {
+  // Must NOT disable
+  assert.equal(isInvalidFcmTokenError(404, null), false);
+  assert.equal(isInvalidFcmTokenError(404, {}), false);
+  assert.equal(
+    isInvalidFcmTokenError(404, {
+      error: { code: 404, status: 'NOT_FOUND', message: 'Requested entity was not found.' },
+    }),
+    false
+  );
+  assert.equal(
+    isInvalidFcmTokenError(404, {
+      error: { code: 404, status: 'NOT_FOUND', message: 'Project not found.' },
+    }),
+    false
+  );
+  assert.equal(
+    isInvalidFcmTokenError(403, {
+      error: {
+        code: 403,
+        status: 'PERMISSION_DENIED',
+        message: 'SenderId mismatch',
+        details: [{ errorCode: 'SENDER_ID_MISMATCH' }],
+      },
+    }),
+    false
+  );
+  assert.equal(
+    isInvalidFcmTokenError(404, {
+      error: {
+        code: 404,
+        status: 'NOT_FOUND',
+        details: [{ errorCode: 'SENDER_ID_MISMATCH' }],
+      },
+    }),
+    false
+  );
+  assert.equal(
+    isInvalidFcmTokenError(401, {
+      error: {
+        code: 401,
+        status: 'UNAUTHENTICATED',
+        details: [{ errorCode: 'THIRD_PARTY_AUTH_ERROR' }],
+      },
+    }),
+    false
+  );
+  assert.equal(
+    isInvalidFcmTokenError(429, {
+      error: { status: 'RESOURCE_EXHAUSTED', details: [{ errorCode: 'QUOTA_EXCEEDED' }] },
+    }),
+    false
+  );
+  assert.equal(isInvalidFcmTokenError(500, { error: { status: 'INTERNAL' } }), false);
+  assert.equal(isInvalidFcmTokenError(503, { error: { status: 'UNAVAILABLE' } }), false);
+  assert.equal(
+    isInvalidFcmTokenError(400, {
+      error: { status: 'INVALID_ARGUMENT', message: 'Payload contains invalid field' },
+    }),
+    false
+  );
+
+  // MUST disable only with explicit registration-token evidence
+  assert.equal(
+    isInvalidFcmTokenError(404, {
+      error: {
+        code: 404,
+        status: 'NOT_FOUND',
+        message: 'Requested entity was not found.',
+        details: [{ errorCode: 'UNREGISTERED' }],
+      },
+    }),
+    true
+  );
+  assert.equal(
+    isInvalidFcmTokenError(404, {
+      error: {
+        code: 404,
+        status: 'NOT_FOUND',
+        message: 'The registration token is not registered.',
+      },
+    }),
+    true
+  );
+  assert.equal(
+    isInvalidFcmTokenError(400, {
+      error: {
+        code: 400,
+        status: 'INVALID_ARGUMENT',
+        message: 'The registration token is not a valid FCM registration token',
+      },
+    }),
+    true
+  );
+
+  // Dispatcher end-to-end: SENDER_ID_MISMATCH & bare 404 must NOT call disableToken
+  clearFcmAccessTokenCacheForTests();
+  const { json: serviceAccountJson } = createFakeTestServiceAccountJson();
+  const disabled: string[] = [];
+  const store: PushDevicesAdminStore = {
+    async listEnabledAndroidTokens() {
+      return {
+        ok: true,
+        tokens: ['tok-bare-404', 'tok-sender-mismatch', 'tok-unregistered'],
+      };
+    },
+    async disableToken(_uid, token) {
+      disabled.push(token);
+      return true;
+    },
+  };
+
+  const fakeFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url === 'https://oauth2.googleapis.com/token') {
+      return new Response(
+        JSON.stringify({ access_token: 'fake-access-token', expires_in: 3600 }),
+        { status: 200 }
+      );
+    }
+    const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+      message: { token: string };
+    };
+    if (parsed.message.token === 'tok-bare-404') {
+      return new Response(JSON.stringify({ error: { code: 404, status: 'NOT_FOUND' } }), {
+        status: 404,
+      });
+    }
+    if (parsed.message.token === 'tok-sender-mismatch') {
+      return new Response(
+        JSON.stringify({
+          error: {
+            code: 403,
+            status: 'PERMISSION_DENIED',
+            details: [{ errorCode: 'SENDER_ID_MISMATCH' }],
+          },
+        }),
+        { status: 403 }
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        error: {
+          code: 404,
+          status: 'NOT_FOUND',
+          details: [{ errorCode: 'UNREGISTERED' }],
+        },
+      }),
+      { status: 404 }
+    );
+  };
+
+  try {
+    const summary = await dispatchFcmForOwnerNotification(
+      {
+        store,
+        getServiceAccountJson: () => serviceAccountJson,
+        fetchImpl: fakeFetch,
+      },
+      { ownerUserId: '11111111-1111-4111-8111-111111111111' }
+    );
+    assert.equal(summary.attempted, 3);
+    assert.equal(summary.sent, 0);
+    assert.equal(summary.failed, 3);
+    assert.equal(summary.disabledCount, 1);
+    assert.deepEqual(disabled, ['tok-unregistered']);
+  } finally {
+    clearFcmAccessTokenCacheForTests();
+  }
+});
+
+test('FCM concurrency: rapid sign-out during in-flight insert, post-timeout compensation, account switch, token rotation, and disable error safety', async () => {
+  const createDelayedPluginAndListeners = () => {
+    const listeners = new Map<string, (payload: unknown) => void>();
+    const plugin: PushNotificationsPluginLike = {
+      async checkPermissions() {
+        return { receive: 'granted' };
+      },
+      async requestPermissions() {
+        return { receive: 'granted' };
+      },
+      async createChannel() {},
+      async register() {},
+      addListener: ((eventName: string, fn: (payload: unknown) => void) => {
+        listeners.set(eventName, fn);
+        return Promise.resolve({
+          remove() {
+            listeners.delete(eventName);
+          },
+        });
+      }) as PushNotificationsPluginLike['addListener'],
+      async removeAllListeners() {
+        listeners.clear();
+      },
+    };
+    return { plugin, listeners };
+  };
+
+  // Case A: Insert delayed -> user signs out immediately before insert finishes
+  {
+    const { client: baseClient, rows } = createInMemoryPushClient();
+    let releaseInsert!: () => void;
+    let insertStarted!: () => void;
+    const insertStartedPromise = new Promise<void>((resolve) => {
+      insertStarted = resolve;
+    });
+    const insertGate = new Promise<void>((resolve) => {
+      releaseInsert = resolve;
+    });
+
+    const delayedClient: PushDevicesClientLike = {
+      from(table) {
+        const tableApi = baseClient.from(table);
+        return {
+          ...tableApi,
+          async insert(values) {
+            insertStarted();
+            await insertGate;
+            return tableApi.insert(values);
+          },
+        };
+      },
+    };
+
+    const { plugin, listeners } = createDelayedPluginAndListeners();
+    const manager = createPushNotificationManager({
+      getRuntime: () => 'capacitor_android',
+      getClient: () => delayedClient,
+      getPlugin: () => plugin,
+      disableTimeoutMs: 500,
+    });
+
+    await manager.start('user-a');
+    listeners.get('registration')?.({ value: 'tok-race-a' });
+    await insertStartedPromise;
+
+    const logoutPromise = manager.disableCurrentDevice('user-a');
+    // Allow delayed insert to finish while logout is waiting
+    releaseInsert();
+    await logoutPromise;
+
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].owner_user_id, 'user-a');
+    assert.equal(
+      rows[0].is_enabled,
+      false,
+      'late registration must NOT leave token enabled after sign-out'
+    );
+  }
+
+  // Case B: Logout bounded wait times out BEFORE slow insert completes -> compensating disable runs afterward
+  {
+    const { client: baseClient, rows } = createInMemoryPushClient();
+    let releaseInsert!: () => void;
+    let insertStarted!: () => void;
+    const insertStartedPromise = new Promise<void>((resolve) => {
+      insertStarted = resolve;
+    });
+    const insertGate = new Promise<void>((resolve) => {
+      releaseInsert = resolve;
+    });
+
+    const slowClient: PushDevicesClientLike = {
+      from(table) {
+        const tableApi = baseClient.from(table);
+        return {
+          ...tableApi,
+          async insert(values) {
+            insertStarted();
+            await insertGate;
+            return tableApi.insert(values);
+          },
+        };
+      },
+    };
+
+    const { plugin, listeners } = createDelayedPluginAndListeners();
+    const manager = createPushNotificationManager({
+      getRuntime: () => 'capacitor_android',
+      getClient: () => slowClient,
+      getPlugin: () => plugin,
+      disableTimeoutMs: 30,
+    });
+
+    await manager.start('user-timeout');
+    listeners.get('registration')?.({ value: 'tok-timeout-1' });
+    await insertStartedPromise;
+
+    // Logout must complete promptly despite hung insert
+    await manager.disableCurrentDevice('user-timeout');
+
+    // Now the stale insert finally lands on the server
+    releaseInsert();
+    await manager.waitForPendingRegistrations();
+    await new Promise((r) => setTimeout(r, 15));
+
+    assert.equal(rows.length, 1);
+    assert.equal(
+      rows[0].is_enabled,
+      false,
+      'stale insert completing after logout timeout must self-compensate and disable token'
+    );
+  }
+
+  // Case C: Account switches A -> B while A's registration is in flight
+  {
+    const { client: baseClient, rows } = createInMemoryPushClient();
+    let releaseUserAInsert!: () => void;
+    let userAInsertStarted!: () => void;
+    const userAStartedPromise = new Promise<void>((resolve) => {
+      userAInsertStarted = resolve;
+    });
+    const userAGate = new Promise<void>((resolve) => {
+      releaseUserAInsert = resolve;
+    });
+
+    const client: PushDevicesClientLike = {
+      from(table) {
+        const tableApi = baseClient.from(table);
+        return {
+          ...tableApi,
+          async insert(values) {
+            if (values.owner_user_id === 'user-a') {
+              userAInsertStarted();
+              await userAGate;
+            }
+            return tableApi.insert(values);
+          },
+        };
+      },
+    };
+
+    const { plugin, listeners } = createDelayedPluginAndListeners();
+    const manager = createPushNotificationManager({
+      getRuntime: () => 'capacitor_android',
+      getClient: () => client,
+      getPlugin: () => plugin,
+      disableTimeoutMs: 500,
+    });
+
+    await manager.start('user-a');
+    listeners.get('registration')?.({ value: 'tok-user-a' });
+    await userAStartedPromise;
+
+    const switchPromise = manager.start('user-b');
+    releaseUserAInsert();
+    await switchPromise;
+
+    listeners.get('registration')?.({ value: 'tok-user-b' });
+    await manager.waitForPendingRegistrations();
+
+    const rowA = rows.find((r) => r.owner_user_id === 'user-a');
+    const rowB = rows.find((r) => r.owner_user_id === 'user-b');
+    assert.equal(rowA?.is_enabled, false, 'user A token must be disabled after switching to B');
+    assert.equal(rowB?.is_enabled, true, 'user B token must be enabled');
+    assert.equal(manager.getActiveUserId(), 'user-b');
+    assert.equal(manager.getActiveToken(), 'tok-user-b');
+  }
+
+  // Case D: Rapid token rotation tok-1 -> tok-2 serializes cleanly
+  {
+    const { client, rows } = createInMemoryPushClient();
+    const { plugin, listeners } = createDelayedPluginAndListeners();
+    const manager = createPushNotificationManager({
+      getRuntime: () => 'capacitor_android',
+      getClient: () => client,
+      getPlugin: () => plugin,
+    });
+
+    await manager.start('user-rotate');
+    listeners.get('registration')?.({ value: 'tok-rot-1' });
+    listeners.get('registration')?.({ value: 'tok-rot-2' });
+    await manager.waitForPendingRegistrations();
+
+    assert.equal(rows.find((r) => r.device_token === 'tok-rot-1')?.is_enabled, false);
+    assert.equal(rows.find((r) => r.device_token === 'tok-rot-2')?.is_enabled, true);
+    assert.equal(manager.getActiveToken(), 'tok-rot-2');
+  }
+
+  // Case E: Disable failure during logout must NEVER throw or block sign-out
+  {
+    const failingClient: PushDevicesClientLike = {
+      from() {
+        return {
+          select() {
+            const chain = {
+              eq() {
+                return chain;
+              },
+              async maybeSingle() {
+                return { data: { id: 'dev-1' }, error: null };
+              },
+            };
+            return chain;
+          },
+          async insert() {
+            return { error: null };
+          },
+          update() {
+            const chain = {
+              eq() {
+                return chain;
+              },
+              select() {
+                return Promise.reject(new Error('network down'));
+              },
+              then<
+                TResult1 = { data?: unknown[] | null; error: { code?: string; message?: string } | null },
+                TResult2 = never,
+              >(
+                onfulfilled?:
+                  | ((value: { data?: unknown[] | null; error: { code?: string; message?: string } | null }) => TResult1 | PromiseLike<TResult1>)
+                  | null,
+                onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+              ) {
+                return Promise.reject(new Error('network down')).then(
+                  onfulfilled ?? undefined,
+                  onrejected ?? undefined
+                );
+              },
+            };
+            return chain;
+          },
+        };
+      },
+    };
+
+    const { plugin, listeners } = createDelayedPluginAndListeners();
+    const manager = createPushNotificationManager({
+      getRuntime: () => 'capacitor_android',
+      getClient: () => failingClient,
+      getPlugin: () => plugin,
+      disableTimeoutMs: 200,
+    });
+
+    await manager.start('user-offline');
+    listeners.get('registration')?.({ value: 'tok-offline' });
+    await manager.waitForPendingRegistrations();
+
+    // Must resolve without throwing
+    await manager.disableCurrentDevice('user-offline');
+    assert.equal(manager.getActiveUserId(), null);
+    assert.equal(manager.getActiveToken(), null);
+  }
 });

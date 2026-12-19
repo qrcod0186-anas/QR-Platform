@@ -292,6 +292,7 @@ export async function executeRegisterPushDeviceToken(
   options?: {
     previousToken?: string | null;
     nowIso?: string;
+    shouldAbort?: () => boolean;
   }
 ): Promise<ServiceResult<PushDeviceRegistrationResult>> {
   if (!client) {
@@ -320,11 +321,32 @@ export async function executeRegisterPushDeviceToken(
     };
   }
 
+  const shouldAbort = options?.shouldAbort ?? (() => false);
   const nowIso = options?.nowIso ?? new Date().toISOString();
   const cleanPreviousToken = normalizePushToken(options?.previousToken);
   let previousTokenDisabled = false;
 
+  const compensateIfAborted = async (): Promise<boolean> => {
+    if (!shouldAbort()) return false;
+    try {
+      await executeDisablePushDeviceToken(client, cleanUserId, cleanToken, {
+        nowIso: new Date().toISOString(),
+      });
+    } catch {
+      // Defensive best-effort compensation must never throw
+    }
+    return true;
+  };
+
   try {
+    if (shouldAbort()) {
+      return {
+        ok: false,
+        errorCode: 'UNAUTHENTICATED',
+        message: 'تم إلغاء تسجيل الجهاز بسبب انتهاء الجلسة.',
+      };
+    }
+
     // 1. If the token rotated for the same user, disable the old token only.
     if (cleanPreviousToken && cleanPreviousToken !== cleanToken) {
       const disablePrevRes = await executeDisablePushDeviceToken(
@@ -334,6 +356,14 @@ export async function executeRegisterPushDeviceToken(
         { nowIso }
       );
       previousTokenDisabled = disablePrevRes.ok && Boolean(disablePrevRes.data?.disabled);
+    }
+
+    if (shouldAbort()) {
+      return {
+        ok: false,
+        errorCode: 'UNAUTHENTICATED',
+        message: 'تم إلغاء تسجيل الجهاز بسبب انتهاء الجلسة.',
+      };
     }
 
     // 2. Check whether this owner already owns a row for this token (prevents duplicates).
@@ -350,6 +380,14 @@ export async function executeRegisterPushDeviceToken(
         ok: false,
         errorCode: mapped.errorCode,
         message: mapped.message,
+      };
+    }
+
+    if (shouldAbort()) {
+      return {
+        ok: false,
+        errorCode: 'UNAUTHENTICATED',
+        message: 'تم إلغاء تسجيل الجهاز بسبب انتهاء الجلسة.',
       };
     }
 
@@ -371,6 +409,14 @@ export async function executeRegisterPushDeviceToken(
           ok: false,
           errorCode: mapped.errorCode,
           message: mapped.message,
+        };
+      }
+
+      if (await compensateIfAborted()) {
+        return {
+          ok: false,
+          errorCode: 'UNAUTHENTICATED',
+          message: 'تم تعطيل الرمز فورًا لأن الجلسة انتهت أثناء التسجيل.',
         };
       }
 
@@ -397,6 +443,14 @@ export async function executeRegisterPushDeviceToken(
     });
 
     if (!insertRes.error) {
+      if (await compensateIfAborted()) {
+        return {
+          ok: false,
+          errorCode: 'UNAUTHENTICATED',
+          message: 'تم تعطيل الرمز فورًا لأن الجلسة انتهت أثناء التسجيل.',
+        };
+      }
+
       return {
         ok: true,
         data: {
@@ -412,6 +466,14 @@ export async function executeRegisterPushDeviceToken(
     // 4. Handle unique_violation race condition gracefully without widening RLS.
     const errCode = (insertRes.error.code ?? '').toUpperCase();
     if (errCode === '23505') {
+      if (shouldAbort()) {
+        return {
+          ok: false,
+          errorCode: 'UNAUTHENTICATED',
+          message: 'تم إلغاء تسجيل الجهاز بسبب انتهاء الجلسة.',
+        };
+      }
+
       const retryUpdate = await client
         .from('user_push_devices')
         .update({
@@ -425,6 +487,14 @@ export async function executeRegisterPushDeviceToken(
         .select('id');
 
       if (!retryUpdate.error && (retryUpdate.data?.length ?? 0) > 0) {
+        if (await compensateIfAborted()) {
+          return {
+            ok: false,
+            errorCode: 'UNAUTHENTICATED',
+            message: 'تم تعطيل الرمز فورًا لأن الجلسة انتهت أثناء التسجيل.',
+          };
+        }
+
         return {
           ok: true,
           data: {
@@ -469,11 +539,53 @@ export interface PushManagerDeps {
   getRuntime: () => 'web' | 'capacitor_android';
   getClient: () => PushDevicesClientLike | null;
   getPlugin: () => PushNotificationsPluginLike;
+  disableTimeoutMs?: number;
+}
+
+function waitWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<void> {
+  if (timeoutMs <= 0) {
+    return promise.then(
+      () => undefined,
+      () => undefined
+    );
+  }
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve();
+      }
+    }, timeoutMs);
+
+    promise.then(
+      () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        }
+      },
+      () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        }
+      }
+    );
+  });
 }
 
 export function createPushNotificationManager(deps: PushManagerDeps) {
+  const disableTimeoutMs = deps.disableTimeoutMs ?? 2000;
   let activeUserId: string | null = null;
   let activeToken: string | null = null;
+  let lastAttemptedUserId: string | null = null;
+  let lastAttemptedToken: string | null = null;
+  const knownSessionTokens = new Set<string>();
+  const inFlightRegistrations = new Set<Promise<void>>();
+  let registrationChain: Promise<void> = Promise.resolve();
   let handles: PushListenerHandleLike[] = [];
   let isListening = false;
   let currentHandlers: PushManagerHandlers = {};
@@ -500,6 +612,30 @@ export function createPushNotificationManager(deps: PushManagerDeps) {
     }
   };
 
+  const disableTokensSafely = async (
+    targetUserId: string,
+    tokens: string[],
+    pending: Array<Promise<void>>
+  ): Promise<void> => {
+    if (pending.length > 0) {
+      await waitWithTimeout(Promise.allSettled(pending), disableTimeoutMs);
+    }
+
+    if (!targetUserId || tokens.length === 0) {
+      return;
+    }
+
+    const disableJobs = tokens.map((token) =>
+      executeDisablePushDeviceToken(deps.getClient(), targetUserId, token).catch(() => ({
+        ok: false as const,
+        errorCode: 'NETWORK_ERROR' as const,
+        message: 'تعذر تعطيل جهاز الإشعارات.',
+      }))
+    );
+
+    await waitWithTimeout(Promise.allSettled(disableJobs), disableTimeoutMs);
+  };
+
   const attachListeners = async (generation: number) => {
     if (isListening) return;
     const plugin = deps.getPlugin();
@@ -513,16 +649,54 @@ export function createPushNotificationManager(deps: PushManagerDeps) {
       const nextToken = normalizePushToken(tokenEvent?.value);
       if (!nextToken) return;
 
-      const previousToken = activeToken;
-      void executeRegisterPushDeviceToken(deps.getClient(), boundUserId, nextToken, {
-        previousToken,
-      }).then((res) => {
-        if (generation !== startGeneration || activeUserId !== boundUserId) {
-          return;
-        }
-        if (res.ok) {
-          activeToken = nextToken;
-        }
+      lastAttemptedUserId = boundUserId;
+      lastAttemptedToken = nextToken;
+      knownSessionTokens.add(nextToken);
+
+      const isStale = () =>
+        generation !== startGeneration || activeUserId !== boundUserId;
+
+      const task = registrationChain
+        .catch(() => undefined)
+        .then(async () => {
+          if (isStale()) return;
+
+          const previousToken =
+            activeUserId === boundUserId ? activeToken : null;
+
+          const res = await executeRegisterPushDeviceToken(
+            deps.getClient(),
+            boundUserId,
+            nextToken,
+            {
+              previousToken,
+              shouldAbort: isStale,
+            }
+          );
+
+          if (isStale()) {
+            // Defensive safeguard: if registration succeeded right as session changed,
+            // make sure the stale token cannot stay enabled for the previous user.
+            if (res.ok) {
+              await executeDisablePushDeviceToken(
+                deps.getClient(),
+                boundUserId,
+                nextToken
+              ).catch(() => undefined);
+            }
+            return;
+          }
+
+          if (res.ok) {
+            activeToken = nextToken;
+          }
+        })
+        .catch(() => undefined);
+
+      inFlightRegistrations.add(task);
+      registrationChain = task;
+      void task.finally(() => {
+        inFlightRegistrations.delete(task);
       });
     });
 
@@ -568,6 +742,13 @@ export function createPushNotificationManager(deps: PushManagerDeps) {
       return activeUserId;
     },
 
+    async waitForPendingRegistrations(): Promise<void> {
+      const pending = Array.from(inFlightRegistrations);
+      if (pending.length > 0) {
+        await Promise.allSettled(pending);
+      }
+    },
+
     async start(userId: string, handlers: PushManagerHandlers = {}): Promise<void> {
       const cleanUserId = userId.trim();
       if (!cleanUserId) return;
@@ -579,8 +760,25 @@ export function createPushNotificationManager(deps: PushManagerDeps) {
       }
 
       if (activeUserId && activeUserId !== cleanUserId) {
+        const previousUserId = activeUserId;
+        const previousTokens = Array.from(
+          new Set(
+            [...knownSessionTokens, activeToken ?? '', lastAttemptedToken ?? ''].filter(
+              Boolean
+            )
+          )
+        );
+        const pending = Array.from(inFlightRegistrations);
+
+        startGeneration += 1;
+        activeUserId = null;
         activeToken = null;
+        lastAttemptedUserId = null;
+        lastAttemptedToken = null;
+        knownSessionTokens.clear();
+
         await removeListeners();
+        await disableTokensSafely(previousUserId, previousTokens, pending);
       }
 
       activeUserId = cleanUserId;
@@ -634,23 +832,34 @@ export function createPushNotificationManager(deps: PushManagerDeps) {
     },
 
     async disableCurrentDevice(ownerUserId?: string | null): Promise<void> {
-      const targetUserId = (ownerUserId ?? activeUserId ?? '').trim();
-      const targetToken = activeToken;
+      const targetUserId = (
+        ownerUserId ??
+        activeUserId ??
+        lastAttemptedUserId ??
+        ''
+      ).trim();
+      const tokensToDisable = Array.from(
+        new Set(
+          [...knownSessionTokens, activeToken ?? '', lastAttemptedToken ?? ''].filter(
+            Boolean
+          )
+        )
+      );
+      const pending = Array.from(inFlightRegistrations);
 
       activeUserId = null;
       activeToken = null;
+      lastAttemptedUserId = null;
+      lastAttemptedToken = null;
+      knownSessionTokens.clear();
       startGeneration += 1;
 
       if (deps.getRuntime() === 'capacitor_android') {
         await removeListeners();
       }
 
-      if (!targetUserId || !targetToken) {
-        return;
-      }
-
       try {
-        await executeDisablePushDeviceToken(deps.getClient(), targetUserId, targetToken);
+        await disableTokensSafely(targetUserId, tokensToDisable, pending);
       } catch {
         // Logout must never be blocked by push device deactivation failures
       }

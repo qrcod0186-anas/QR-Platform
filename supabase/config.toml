@@ -1,0 +1,10 @@
+# Supabase Edge Function gateway settings (local config — NOT deployed automatically)
+#
+# send-fcm-notification is strictly server-to-server and enforces its own
+# fail-closed constant-time verification of either:
+#   - x-qreza-webhook-secret (matching FCM_INTERNAL_WEBHOOK_SECRET, >= 16 chars)
+#   - Authorization: Bearer <SUPABASE_SERVICE_ROLE_KEY>
+# Gateway JWT verification is disabled so Supabase Database Webhooks can reach
+# the handler without embedding a long-lived JWT in webhook headers.
+[functions.send-fcm-notification]
+verify_jwt = false

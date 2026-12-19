@@ -297,16 +297,19 @@ export function buildSafeFcmMessagePayload(
 }
 
 /**
- * Identifies permanently invalid/unregistered FCM tokens so ONLY those tokens
- * are disabled. Transient errors (429/500/503/UNAVAILABLE) must NOT disable tokens.
+ * Identifies permanently invalid/unregistered FCM registration tokens so ONLY
+ * those tokens are disabled.
+ *
+ * Deliberately does NOT disable tokens on:
+ *   - Bare HTTP 404 without explicit token-scoped error evidence
+ *   - SENDER_ID_MISMATCH (indicates Firebase project/config mismatch)
+ *   - THIRD_PARTY_AUTH_ERROR, QUOTA_EXCEEDED, UNAVAILABLE, INTERNAL
+ *   - Auth/permission/rate-limit/transient statuses (401, 403, 429, 500, 503)
  */
 export function isInvalidFcmTokenError(
   httpStatus: number,
   responseBody: unknown
 ): boolean {
-  if (httpStatus === 404) {
-    return true;
-  }
   if (typeof responseBody !== 'object' || responseBody === null) {
     return false;
   }
@@ -322,28 +325,55 @@ export function isInvalidFcmTokenError(
     details?: unknown;
   };
 
+  let hasUnregisteredDetail = false;
   if (Array.isArray(errRec.details)) {
     for (const detail of errRec.details) {
       if (typeof detail === 'object' && detail !== null) {
-        const errorCode = (detail as { errorCode?: unknown }).errorCode;
-        if (errorCode === 'UNREGISTERED' || errorCode === 'SENDER_ID_MISMATCH') {
-          return true;
+        const errorCode =
+          typeof (detail as { errorCode?: unknown }).errorCode === 'string'
+            ? (detail as { errorCode: string }).errorCode.toUpperCase()
+            : '';
+
+        // Never disable device tokens on project/credential/config mismatch or transient errors
+        if (
+          errorCode === 'SENDER_ID_MISMATCH' ||
+          errorCode === 'THIRD_PARTY_AUTH_ERROR' ||
+          errorCode === 'QUOTA_EXCEEDED' ||
+          errorCode === 'UNAVAILABLE' ||
+          errorCode === 'INTERNAL'
+        ) {
+          return false;
+        }
+
+        if (errorCode === 'UNREGISTERED') {
+          hasUnregisteredDetail = true;
         }
       }
     }
   }
 
+  if (hasUnregisteredDetail) {
+    return true;
+  }
+
   const statusText = typeof errRec.status === 'string' ? errRec.status.toUpperCase() : '';
   const msgText = typeof errRec.message === 'string' ? errRec.message.toLowerCase() : '';
 
-  if (statusText === 'NOT_FOUND') {
+  const referencesRegistrationToken =
+    msgText.includes('registration token') ||
+    msgText.includes('registration-token') ||
+    msgText.includes('device token') ||
+    msgText.includes('fcm token') ||
+    msgText.includes('not a valid fcm');
+
+  if (statusText === 'NOT_FOUND' && referencesRegistrationToken) {
     return true;
   }
 
   if (
     httpStatus === 400 &&
     statusText === 'INVALID_ARGUMENT' &&
-    (msgText.includes('registration token') || msgText.includes('not a valid fcm'))
+    referencesRegistrationToken
   ) {
     return true;
   }
