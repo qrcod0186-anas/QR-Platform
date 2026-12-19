@@ -1,0 +1,651 @@
+```html
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" class="scroll-smooth">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>QREZA | منصة الكروت الذكية متعددة الخدمات</title>
+    
+    <!-- تحميل خط Cairo من Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
+    
+    <!-- تحميل مكتبة أيقونات Font Awesome -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    
+    <!-- تحميل Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        cairo: ['Cairo', 'sans-serif'],
+                    },
+                    colors: {
+                        royal: {
+                            950: '#080808',
+                            900: '#0D0D0D',
+                            800: '#141414',
+                            700: '#1C1C1C',
+                        },
+                        gold: {
+                            light: '#F4DF8F',
+                            DEFAULT: '#D4AF37',
+                            dark: '#AA820A',
+                            dim: 'rgba(212, 175, 55, 0.15)',
+                        }
+                    },
+                    animation: {
+                        'float': 'float 6s ease-in-out infinite',
+                        'pulse-slow': 'pulse 4s cubic-bezier(0.4, 0, 0.6, 1) infinite',
+                        'shimmer': 'shimmer 3s linear infinite',
+                    },
+                    keyframes: {
+                        float: {
+                            '0%, 100%': { transform: 'translateY(0px)' },
+                            '50%': { transform: 'translateY(-14px)' },
+                        },
+                        shimmer: {
+                            '0%': { backgroundPosition: '-200% 0' },
+                            '100%': { backgroundPosition: '200% 0' },
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+
+    <!-- تنسيقات مخصصة للتدرجات الذهبية والتأثيرات الزجاجية وثلاثية الأبعاد -->
+    <style>
+        body {
+            font-family: 'Cairo', sans-serif;
+            background-color: #080808;
+            color: #F5F5F5;
+            overflow-x: hidden;
+        }
+
+        /* تدرج النص الذهبي المعدني */
+        .text-gold-gradient {
+            background: linear-gradient(135deg, #F4DF8F 0%, #D4AF37 45%, #AA820A 80%, #F4DF8F 100%);
+            background-size: 200% auto;
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+        }
+
+        /* تدرج الخلفية للأزرار الذهبية */
+        .bg-gold-gradient {
+            background: linear-gradient(135deg, #F4DF8F 0%, #D4AF37 50%, #AA820A 100%);
+        }
+        .bg-gold-gradient:hover {
+            background: linear-gradient(135deg, #FFF2B2 0%, #E0BE4A 50%, #BA9215 100%);
+            box-shadow: 0 0 25px rgba(212, 175, 55, 0.35);
+        }
+
+        /* تأثير الزجاج الداكن الفاخر (Glassmorphism) */
+        .glass-card {
+            background: linear-gradient(145deg, rgba(20, 20, 20, 0.85) 0%, rgba(13, 13, 13, 0.92) 100%);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid rgba(212, 175, 55, 0.18);
+            transition: all 0.4s cubic-bezier(0.23, 1, 0.32, 1);
+        }
+        .glass-card:hover {
+            border-color: rgba(244, 223, 143, 0.5);
+            box-shadow: 0 12px 40px rgba(0, 0, 0, 0.7), 0 0 25px rgba(212, 175, 55, 0.12);
+            transform: translateY(-4px);
+        }
+
+        /* شبكة الخلفية الدقيقة */
+        .bg-grid-pattern {
+            background-image: 
+                linear-gradient(to right, rgba(212, 175, 55, 0.04) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(212, 175, 55, 0.04) 1px, transparent 1px);
+            background-size: 48px 48px;
+        }
+
+        /* بيئة البطاقة ثلاثية الأبعاد */
+        .card-3d-wrapper {
+            perspective: 1200px;
+        }
+        .card-3d {
+            transform-style: preserve-3d;
+            transition: transform 0.15s ease-out, box-shadow 0.3s ease;
+            background: linear-gradient(135deg, #161616 0%, #0A0A0A 55%, #1A160B 100%);
+            border: 1px solid rgba(212, 175, 55, 0.45);
+            box-shadow: 
+                0 25px 60px rgba(0, 0, 0, 0.85),
+                0 0 40px rgba(212, 175, 55, 0.15),
+                inset 0 1px 1px rgba(244, 223, 143, 0.4);
+        }
+        .card-shine {
+            background: radial-gradient(
+                circle at var(--mouse-x, 50%) var(--mouse-y, 50%),
+                rgba(244, 223, 143, 0.22) 0%,
+                transparent 60%
+            );
+        }
+
+        /* توهج نقطة الحالة الخضراء */
+        .status-dot-glow {
+            box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.7);
+            animation: statusPulse 2s infinite;
+        }
+        @keyframes statusPulse {
+            0% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.7); }
+            70% { box-shadow: 0 0 0 8px rgba(34, 197, 94, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }
+        }
+
+        /* شريط التمرير المخصص */
+        ::-webkit-scrollbar {
+            width: 8px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #080808;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: rgba(212, 175, 55, 0.35);
+            border-radius: 4px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: rgba(212, 175, 55, 0.65);
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col relative selection:bg-gold/30 selection:text-gold-light">
+
+    <!-- إضاءات خلفية محيطية ذهبية (Gold Ambient Glow) -->
+    <div class="fixed inset-0 bg-grid-pattern pointer-events-none z-0"></div>
+    <div class="fixed top-[-10%] right-[-5%] w-[500px] h-[500px] rounded-full bg-gold/10 blur-[140px] pointer-events-none z-0"></div>
+    <div class="fixed bottom-[10%] left-[-10%] w-[450px] h-[450px] rounded-full bg-gold-dark/10 blur-[130px] pointer-events-none z-0"></div>
+
+    <!-- الهيدر (Header) -->
+    <header class="sticky top-0 z-40 w-full backdrop-blur-xl bg-royal-950/75 border-b border-gold/15">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-20 flex items-center justify-between gap-4">
+            <!-- شعار QREZA -->
+            <a href="#" class="flex items-center gap-3 group focus:outline-none">
+                <div class="w-11 h-11 rounded-xl bg-gradient-to-br from-royal-800 to-royal-950 border border-gold/40 flex items-center justify-center shadow-[0_0_15px_rgba(212,175,55,0.2)] group-hover:border-gold-light transition-colors">
+                    <!-- أيقونة QR ذهبية مخصصة SVG -->
+                    <svg class="w-6 h-6 text-gold" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                        <rect x="3" y="3" width="7" height="7" rx="1.5" stroke="currentColor" stroke-width="2"/>
+                        <rect x="5.5" y="5.5" width="2" height="2" fill="currentColor"/>
+                        <rect x="14" y="3" width="7" height="7" rx="1.5" stroke="currentColor" stroke-width="2"/>
+                        <rect x="16.5" y="5.5" width="2" height="2" fill="currentColor"/>
+                        <rect x="3" y="14" width="7" height="7" rx="1.5" stroke="currentColor" stroke-width="2"/>
+                        <rect x="5.5" y="16.5" width="2" height="2" fill="currentColor"/>
+                        <path d="M14 14H17V17H14V14ZM18 18H21V21H18V18ZM18 14H21V16H18V14ZM14 19H16V21H14V19Z" fill="currentColor"/>
+                    </svg>
+                </div>
+                <div class="flex flex-col">
+                    <span class="text-2xl font-black tracking-widest text-gold-gradient leading-none">QREZA</span>
+                    <span class="text-[10px] text-gold/70 tracking-[0.2em] mt-1 font-medium hidden sm:block">SMART QR PLATFORM</span>
+                </div>
+            </a>
+
+            <!-- أزرار الهيدر السريعة -->
+            <div class="flex items-center gap-2.5 sm:gap-3">
+                <a href="https://qreza.pages.dev/" target="_blank" rel="noopener noreferrer" class="hidden md:inline-flex items-center gap-2 px-4 py-2 sm:py-2.5 rounded-xl text-xs sm:text-sm font-bold text-neutral-200 border border-white/15 hover:border-gold/50 hover:text-gold-light transition-all duration-300 whitespace-nowrap">
+                    <i class="fa-solid fa-arrow-up-right-from-square text-xs text-gold"></i>
+                    <span>فتح الموقع</span>
+                </a>
+                <button onclick="openModal('login')" class="px-3.5 sm:px-5 py-2 sm:py-2.5 rounded-xl text-xs sm:text-sm font-bold text-gold-light border border-gold/30 hover:border-gold hover:bg-gold/10 transition-all duration-300 whitespace-nowrap">
+                    تسجيل الدخول
+                </button>
+                <button onclick="openModal('register')" class="px-3.5 sm:px-5 py-2 sm:py-2.5 rounded-xl text-xs sm:text-sm font-bold text-royal-950 bg-gold-gradient transition-all duration-300 whitespace-nowrap shadow-md">
+                    إنشاء حساب جديد
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- المحتوى الرئيسي -->
+    <main class="flex-grow relative z-10">
+
+        <!-- 2. القسم الرئيسي (Hero Section) -->
+        <section class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-10 pb-16 md:pt-20 md:pb-24">
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-8 items-center">
+                
+                <!-- النصوص وأزرار الإجراء -->
+                <div class="lg:col-span-7 text-center lg:text-right space-y-6">
+                    <!-- الشارة العلوية -->
+                    <div class="inline-flex items-center gap-2.5 px-4 py-2 rounded-full bg-royal-800/90 border border-gold/35 shadow-[0_0_20px_rgba(212,175,55,0.12)]">
+                        <span class="w-2 h-2 rounded-full bg-gold animate-pulse"></span>
+                        <span class="text-xs sm:text-sm font-semibold text-gold-light">منصة الكروت الذكية متعددة الخدمات</span>
+                    </div>
+
+                    <!-- العنوان الرئيسي -->
+                    <h1 class="text-3xl sm:text-4xl md:text-5xl xl:text-[54px] font-black leading-[1.25] tracking-tight text-white">
+                        أدر جميع كروت <span class="text-gold-gradient">QR</span> الخاصة بك من حساب واحد موحد
+                    </h1>
+
+                    <!-- الوصف -->
+                    <p class="text-base sm:text-lg text-neutral-300 leading-relaxed max-w-2xl mx-auto lg:mx-0 font-normal">
+                        تمنحك منصة QREZA التحكم الكامل في كروتك المطبوعة بمختلف أنواعها. يحمل كل كارت هوية QR مستقلة وبيانات وإعدادات خاصة به، مع إمكانية التفعيل أو الإهداء لمستخدم آخر في أي وقت.
+                    </p>
+
+                    <!-- أزرار الإجراء (CTA) -->
+                    <div class="flex flex-col sm:flex-row flex-wrap items-center justify-center lg:justify-start gap-4 pt-4">
+                        <button onclick="openModal('login')" class="w-full sm:w-auto px-8 py-4 rounded-2xl text-base font-extrabold text-royal-950 bg-gold-gradient transition-all duration-300 flex items-center justify-center gap-3 shadow-lg group">
+                            <span>تسجيل الدخول</span>
+                            <i class="fa-solid fa-arrow-left text-sm transition-transform group-hover:-translate-x-1"></i>
+                        </button>
+                        <button onclick="openModal('register')" class="w-full sm:w-auto px-8 py-4 rounded-2xl text-base font-bold text-gold-light bg-royal-900/80 border border-gold/45 hover:border-gold-light hover:bg-gold/10 transition-all duration-300 flex items-center justify-center gap-3">
+                            <i class="fa-solid fa-user-plus text-sm text-gold"></i>
+                            <span>إنشاء حساب جديد</span>
+                        </button>
+                        <a href="https://qreza.pages.dev/" target="_blank" rel="noopener noreferrer" class="w-full sm:w-auto px-8 py-4 rounded-2xl text-base font-bold text-white bg-royal-800/80 border border-white/15 hover:border-gold/50 hover:text-gold-light transition-all duration-300 flex items-center justify-center gap-3">
+                            <i class="fa-solid fa-globe text-sm text-gold"></i>
+                            <span>فتح الموقع</span>
+                        </a>
+                    </div>
+                </div>
+
+                <!-- العنصر البصري التفاعلي: بطاقة QREZA سوداء وذهبية ثلاثية الأبعاد -->
+                <div class="lg:col-span-5 flex justify-center items-center py-6">
+                    <div class="card-3d-wrapper w-full max-w-[380px] animate-float">
+                        <div id="interactiveCard" class="card-3d relative w-full aspect-[1.6/1] rounded-3xl p-6 sm:p-7 flex flex-col justify-between overflow-hidden cursor-pointer select-none">
+                            <!-- طبقة اللمعان التفاعلية -->
+                            <div id="cardShine" class="card-shine absolute inset-0 pointer-events-none rounded-3xl transition-opacity duration-300"></div>
+                            
+                            <!-- زخارف هندسية ذهبية خلفية -->
+                            <div class="absolute -left-10 -bottom-10 w-44 h-44 rounded-full border border-gold/15 pointer-events-none"></div>
+                            <div class="absolute -left-4 -bottom-4 w-32 h-32 rounded-full border border-gold/20 pointer-events-none"></div>
+
+                            <!-- أعلى البطاقة -->
+                            <div class="flex items-start justify-between relative z-10">
+                                <div class="flex items-center gap-2">
+                                    <!-- شارة QR الذكي بدلاً من NFC -->
+                                    <span class="px-2.5 py-1 rounded-lg bg-gold/15 border border-gold/35 text-[10px] font-bold text-gold-light tracking-wider flex items-center gap-1.5">
+                                        <i class="fa-solid fa-qrcode text-gold"></i>
+                                        SMART QR
+                                    </span>
+                                </div>
+                                <span class="text-xl font-black tracking-widest text-gold-gradient">QREZA</span>
+                            </div>
+
+                            <!-- وسط البطاقة: أيقونة QR مضيئة -->
+                            <div class="flex items-center justify-between my-auto relative z-10">
+                                <div class="space-y-1">
+                                    <p class="text-[11px] uppercase tracking-widest text-gold/75 font-semibold">Smart Identity Card</p>
+                                    <p class="text-sm sm:text-base font-bold text-white tracking-wider">هوية QR مستقلة</p>
+                                </div>
+                                <div class="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-royal-950/90 border border-gold/50 p-2 shadow-[0_0_20px_rgba(212,175,55,0.25)] flex items-center justify-center">
+                                    <svg class="w-full h-full text-gold-light" viewBox="0 0 24 24" fill="none">
+                                        <rect x="2" y="2" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.8"/>
+                                        <rect x="4.5" y="4.5" width="3" height="3" fill="currentColor"/>
+                                        <rect x="14" y="2" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.8"/>
+                                        <rect x="16.5" y="4.5" width="3" height="3" fill="currentColor"/>
+                                        <rect x="2" y="14" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.8"/>
+                                        <rect x="4.5" y="16.5" width="3" height="3" fill="currentColor"/>
+                                        <rect x="14" y="14" width="3" height="3" fill="currentColor"/>
+                                        <rect x="19" y="14" width="3" height="3" fill="currentColor"/>
+                                        <rect x="14" y="19" width="3" height="3" fill="currentColor"/>
+                                        <rect x="18" y="18" width="4" height="4" rx="0.5" fill="currentColor"/>
+                                    </svg>
+                                </div>
+                            </div>
+
+                            <!-- أسفل البطاقة -->
+                            <div class="flex items-center justify-between text-xs text-neutral-400 relative z-10 border-t border-gold/15 pt-3">
+                                <span class="font-mono tracking-widest text-gold-light/90">QRZ • 8842 • 2026</span>
+                                <span class="flex items-center gap-1.5 text-emerald-400 font-semibold">
+                                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+                                    قابلة للإهداء والتفعيل
+                                </span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 3. قسم المميزات الأساسية (بطاقتان بارزتان) -->
+        <section class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10">
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-6 lg:gap-8">
+                
+                <!-- البطاقة الأولى -->
+                <div class="glass-card rounded-3xl p-7 sm:p-9 relative overflow-hidden group">
+                    <div class="absolute top-0 right-0 w-32 h-32 bg-gold/10 rounded-full blur-2xl -mr-10 -mt-10 transition-all group-hover:bg-gold/20"></div>
+                    <div class="relative z-10 flex flex-col sm:flex-row items-start gap-5">
+                        <div class="w-14 h-14 shrink-0 rounded-2xl bg-gradient-to-br from-gold/20 to-gold-dark/10 border border-gold/40 flex items-center justify-center text-gold-light text-2xl shadow-[0_0_15px_rgba(212,175,55,0.15)]">
+                            <i class="fa-solid fa-qrcode"></i>
+                        </div>
+                        <div class="space-y-2.5">
+                            <h3 class="text-xl sm:text-2xl font-bold text-white group-hover:text-gold-light transition-colors">
+                                هوية مستقلة لكل كارت
+                            </h3>
+                            <p class="text-neutral-300 leading-relaxed text-sm sm:text-base">
+                                مسح الكارت المطبوع يفتح صفحة الخدمة العامة مباشرة دون الحاجة لتطبيق أو تسجيل دخول.
+                            </p>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- البطاقة الثانية -->
+                <div class="glass-card rounded-3xl p-7 sm:p-9 relative overflow-hidden group">
+                    <div class="absolute top-0 right-0 w-32 h-32 bg-gold/10 rounded-full blur-2xl -mr-10 -mt-10 transition-all group-hover:bg-gold/20"></div>
+                    <div class="relative z-10 flex flex-col sm:flex-row items-start gap-5">
+                        <div class="w-14 h-14 shrink-0 rounded-2xl bg-gradient-to-br from-gold/20 to-gold-dark/10 border border-gold/40 flex items-center justify-center text-gold-light text-2xl shadow-[0_0_15px_rgba(212,175,55,0.15)]">
+                            <i class="fa-solid fa-gift"></i>
+                        </div>
+                        <div class="space-y-2.5">
+                            <h3 class="text-xl sm:text-2xl font-bold text-white group-hover:text-gold-light transition-colors">
+                                شراء وإهداء بمرونة تامة
+                            </h3>
+                            <p class="text-neutral-300 leading-relaxed text-sm sm:text-base">
+                                اقتناء الكارت لا يعني تفعيله تلقائيًا؛ يمكن إهداؤه ليقوم المستلم بتفعيله على حسابه.
+                            </p>
+                        </div>
+                    </div>
+                </div>
+
+            </div>
+        </section>
+
+        <!-- 4. قسم الخدمات المدعومة -->
+        <section class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 md:py-20">
+            <!-- عنوان القسم -->
+            <div class="text-center max-w-2xl mx-auto mb-12 space-y-3">
+                <h2 class="text-2xl sm:text-3xl md:text-4xl font-black text-white">
+                    الخدمات المدعومة في <span class="text-gold-gradient">المنصة</span>
+                </h2>
+                <p class="text-gold-light/85 text-sm sm:text-base font-medium">
+                    بنية قابلة للتوسع دون قيود على عدد الكروت
+                </p>
+                <div class="w-24 h-1 bg-gold-gradient rounded-full mx-auto mt-4 opacity-80"></div>
+            </div>
+
+            <!-- شبكة بطاقات الخدمات (Grid) -->
+            <div class="grid grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
+                
+                <!-- 1. كارت السيارة -->
+                <div class="glass-card rounded-2xl p-5 sm:p-7 flex flex-col items-center text-center gap-4 group cursor-default">
+                    <div class="w-14 h-14 sm:w-16 sm:h-16 shrink-0 rounded-2xl bg-royal-900 border border-gold/30 flex items-center justify-center text-gold text-2xl sm:text-3xl group-hover:bg-gold-gradient group-hover:text-royal-950 transition-all duration-300 shadow-inner">
+                        <i class="fa-solid fa-car-side"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-base sm:text-lg font-bold text-white group-hover:text-gold-light transition-colors">كارت السيارة</h3>
+                        <p class="text-xs sm:text-sm text-neutral-400 mt-1">التنقل والمركبات</p>
+                    </div>
+                </div>
+
+                <!-- 2. كارت الهاتف المفقود -->
+                <div class="glass-card rounded-2xl p-5 sm:p-7 flex flex-col items-center text-center gap-4 group cursor-default">
+                    <div class="w-14 h-14 sm:w-16 sm:h-16 shrink-0 rounded-2xl bg-royal-900 border border-gold/30 flex items-center justify-center text-gold text-2xl sm:text-3xl group-hover:bg-gold-gradient group-hover:text-royal-950 transition-all duration-300 shadow-inner">
+                        <i class="fa-solid fa-mobile-screen-button"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-base sm:text-lg font-bold text-white group-hover:text-gold-light transition-colors">كارت الهاتف المفقود</h3>
+                        <p class="text-xs sm:text-sm text-neutral-400 mt-1">الحماية والاسترجاع</p>
+                    </div>
+                </div>
+
+                <!-- 3. الكارت الشخصي -->
+                <div class="glass-card rounded-2xl p-5 sm:p-7 flex flex-col items-center text-center gap-4 group cursor-default">
+                    <div class="w-14 h-14 sm:w-16 sm:h-16 shrink-0 rounded-2xl bg-royal-900 border border-gold/30 flex items-center justify-center text-gold text-2xl sm:text-3xl group-hover:bg-gold-gradient group-hover:text-royal-950 transition-all duration-300 shadow-inner">
+                        <i class="fa-solid fa-id-card"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-base sm:text-lg font-bold text-white group-hover:text-gold-light transition-colors">الكارت الشخصي</h3>
+                        <p class="text-xs sm:text-sm text-neutral-400 mt-1">الهوية والأعمال</p>
+                    </div>
+                </div>
+
+                <!-- 4. كارت منيو المطعم -->
+                <div class="glass-card rounded-2xl p-5 sm:p-7 flex flex-col items-center text-center gap-4 group cursor-default">
+                    <div class="w-14 h-14 sm:w-16 sm:h-16 shrink-0 rounded-2xl bg-royal-900 border border-gold/30 flex items-center justify-center text-gold text-2xl sm:text-3xl group-hover:bg-gold-gradient group-hover:text-royal-950 transition-all duration-300 shadow-inner">
+                        <i class="fa-solid fa-utensils"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-base sm:text-lg font-bold text-white group-hover:text-gold-light transition-colors">كارت منيو المطعم</h3>
+                        <p class="text-xs sm:text-sm text-neutral-400 mt-1">الضيافة والمطاعم</p>
+                    </div>
+                </div>
+
+                <!-- 5. خدمات مستقبلية قابلة للتوسع -->
+                <div class="glass-card rounded-2xl p-5 sm:p-7 flex flex-col items-center text-center gap-4 group cursor-default col-span-2 lg:col-span-2 border-dashed border-gold/35 justify-center">
+                    <div class="w-14 h-14 sm:w-16 sm:h-16 shrink-0 rounded-2xl bg-royal-900 border border-gold/30 flex items-center justify-center text-gold text-2xl sm:text-3xl group-hover:bg-gold-gradient group-hover:text-royal-950 transition-all duration-300 shadow-inner">
+                        <i class="fa-solid fa-cubes"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-base sm:text-lg font-bold text-white group-hover:text-gold-light transition-colors">خدمات مستقبلية قابلة للتوسع</h3>
+                        <p class="text-xs sm:text-sm text-neutral-400 mt-1">بنية قابلة للتوسع دون قيود</p>
+                    </div>
+                </div>
+
+            </div>
+        </section>
+
+        <!-- 5. شريط حالة المصادقة (Auth Status Banner) -->
+        <section class="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 pb-16">
+            <div class="rounded-2xl bg-royal-900/90 border border-gold/30 px-5 py-4 sm:px-6 sm:py-5 flex flex-col sm:flex-row items-center justify-center gap-3.5 text-center sm:text-right shadow-[0_8px_30px_rgba(0,0,0,0.6)]">
+                <span class="relative flex h-3.5 w-3.5 shrink-0">
+                    <span class="status-dot-glow absolute inline-flex h-full w-full rounded-full bg-emerald-500"></span>
+                    <span class="relative inline-flex rounded-full h-3.5 w-3.5 bg-emerald-400"></span>
+                </span>
+                <p class="text-sm sm:text-base text-neutral-200 font-medium leading-relaxed">
+                    خدمة المصادقة مهيأة للاتصال. يمكنك تسجيل الدخول أو إنشاء حساب جديد للوصول إلى كروتك.
+                </p>
+            </div>
+        </section>
+
+    </main>
+
+    <!-- التذييل (Footer) -->
+    <footer class="relative z-10 border-t border-gold/15 bg-royal-950/90 backdrop-blur-md">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 flex flex-col sm:flex-row items-center justify-between gap-4">
+            <div class="flex items-center gap-2.5">
+                <span class="text-xl font-black tracking-widest text-gold-gradient">QREZA</span>
+                <span class="text-neutral-600">|</span>
+                <span class="text-xs text-neutral-400">منصة الكروت الذكية متعددة الخدمات</span>
+            </div>
+            <p class="text-xs sm:text-sm text-neutral-400">
+                &copy; <span id="year">2026</span> <span class="text-gold-light font-semibold">QREZA</span>. جميع الحقوق محفوظة.
+            </p>
+        </div>
+    </footer>
+
+    <!-- النوافذ المنبثقة (Modals) لتسجيل الدخول وإنشاء الحساب -->
+    <div id="authModal" class="fixed inset-0 z-50 hidden items-center justify-center p-4 bg-black/80 backdrop-blur-md transition-opacity duration-300 opacity-0">
+        <div id="modalContent" class="relative w-full max-w-md rounded-3xl bg-royal-900 border border-gold/40 p-6 sm:p-8 shadow-[0_25px_70px_rgba(0,0,0,0.9),0_0_40px_rgba(212,175,55,0.15)] transform scale-95 transition-transform duration-300">
+            
+            <!-- زر الإغلاق -->
+            <button onclick="closeModal()" aria-label="إغلاق" class="absolute top-5 left-5 w-9 h-9 rounded-full bg-royal-800 border border-gold/25 text-neutral-300 hover:text-gold-light hover:border-gold flex items-center justify-center transition-colors">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+
+            <!-- ترويسة النافذة -->
+            <div class="text-center mb-6">
+                <div class="inline-flex w-12 h-12 rounded-2xl bg-gold/10 border border-gold/35 items-center justify-center text-gold text-xl mb-3">
+                    <i id="modalIcon" class="fa-solid fa-right-to-bracket"></i>
+                </div>
+                <h3 id="modalTitle" class="text-2xl font-bold text-white">تسجيل الدخول</h3>
+                <p id="modalSubtitle" class="text-sm text-neutral-400 mt-1">أهلاً بك مجدداً في منصة QREZA</p>
+            </div>
+
+            <!-- نموذج المصادقة -->
+            <form id="authForm" onsubmit="handleAuthSubmit(event)" class="space-y-4">
+                <!-- حقل الاسم الكامل (يظهر فقط في وضع إنشاء الحساب) -->
+                <div id="nameField" class="hidden space-y-1.5">
+                    <label class="block text-xs font-semibold text-gold-light">الاسم الكامل</label>
+                    <div class="relative">
+                        <i class="fa-solid fa-user absolute right-4 top-1/2 -translate-y-1/2 text-gold/60 text-sm"></i>
+                        <input type="text" id="fullName" placeholder="أدخل اسمك الكامل" class="w-full pr-11 pl-4 py-3 rounded-xl bg-royal-950 border border-gold/25 text-white placeholder-neutral-500 text-sm focus:outline-none focus:border-gold focus:ring-1 focus:ring-gold/50 transition-all">
+                    </div>
+                </div>
+
+                <!-- حقل البريد الإلكتروني -->
+                <div class="space-y-1.5">
+                    <label class="block text-xs font-semibold text-gold-light">البريد الإلكتروني</label>
+                    <div class="relative">
+                        <i class="fa-solid fa-envelope absolute right-4 top-1/2 -translate-y-1/2 text-gold/60 text-sm"></i>
+                        <input type="email" id="emailInput" required placeholder="name@example.com" class="w-full pr-11 pl-4 py-3 rounded-xl bg-royal-950 border border-gold/25 text-white placeholder-neutral-500 text-sm focus:outline-none focus:border-gold focus:ring-1 focus:ring-gold/50 transition-all" dir="ltr">
+                    </div>
+                </div>
+
+                <!-- حقل كلمة المرور -->
+                <div class="space-y-1.5">
+                    <label class="block text-xs font-semibold text-gold-light">كلمة المرور</label>
+                    <div class="relative">
+                        <i class="fa-solid fa-lock absolute right-4 top-1/2 -translate-y-1/2 text-gold/60 text-sm"></i>
+                        <input type="password" id="passwordInput" required minlength="6" placeholder="••••••••" class="w-full pr-11 pl-4 py-3 rounded-xl bg-royal-950 border border-gold/25 text-white placeholder-neutral-500 text-sm focus:outline-none focus:border-gold focus:ring-1 focus:ring-gold/50 transition-all" dir="ltr">
+                    </div>
+                </div>
+
+                <!-- رسالة التنبيه / النجاح داخل النموذج -->
+                <div id="formMessage" class="hidden rounded-xl px-4 py-3 text-sm font-medium border"></div>
+
+                <!-- زر الإرسال -->
+                <button type="submit" id="submitBtn" class="w-full py-3.5 rounded-xl font-extrabold text-royal-950 bg-gold-gradient transition-all duration-300 shadow-lg mt-2">
+                    تسجيل الدخول
+                </button>
+            </form>
+
+            <!-- التبديل بين الدخول وإنشاء الحساب -->
+            <div class="mt-6 pt-5 border-t border-gold/15 text-center text-sm text-neutral-400">
+                <span id="switchText">ليس لديك حساب؟</span>
+                <button type="button" id="switchBtn" onclick="toggleAuthMode()" class="text-gold-light font-bold hover:underline mr-1">
+                    إنشاء حساب جديد
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- كود JavaScript للتفاعل والحركة ثلاثية الأبعاد والنوافذ المنبثقة -->
+    <script>
+        // تحديث السنة تلقائياً
+        document.getElementById('year').textContent = new Date().getFullYear();
+
+        // 1. تفاعل البطاقة ثلاثية الأبعاد مع الماوس واللمس
+        const card = document.getElementById('interactiveCard');
+        const cardShine = document.getElementById('cardShine');
+
+        function handleCardTilt(clientX, clientY) {
+            const rect = card.getBoundingClientRect();
+            const x = clientX - rect.left;
+            const y = clientY - rect.top;
+            const centerX = rect.width / 2;
+            const centerY = rect.height / 2;
+
+            const rotateX = ((y - centerY) / centerY) * -10;
+            const rotateY = ((x - centerX) / centerX) * 10;
+
+            card.style.transform = `rotateX(${rotateX}deg) rotateY(${rotateY}deg)`;
+            cardShine.style.setProperty('--mouse-x', `${(x / rect.width) * 100}%`);
+            cardShine.style.setProperty('--mouse-y', `${(y / rect.height) * 100}%`);
+        }
+
+        function resetCardTilt() {
+            card.style.transform = 'rotateX(0deg) rotateY(0deg)';
+        }
+
+        if (card) {
+            card.addEventListener('mousemove', (e) => handleCardTilt(e.clientX, e.clientY));
+            card.addEventListener('mouseleave', resetCardTilt);
+            card.addEventListener('touchmove', (e) => {
+                if (e.touches.length > 0) {
+                    handleCardTilt(e.touches[0].clientX, e.touches[0].clientY);
+                }
+            }, { passive: true });
+            card.addEventListener('touchend', resetCardTilt);
+        }
+
+        // 2. إدارة النوافذ المنبثقة (Modals)
+        let currentMode = 'login';
+        const modal = document.getElementById('authModal');
+        const modalContent = document.getElementById('modalContent');
+        const modalTitle = document.getElementById('modalTitle');
+        const modalSubtitle = document.getElementById('modalSubtitle');
+        const modalIcon = document.getElementById('modalIcon');
+        const nameField = document.getElementById('nameField');
+        const submitBtn = document.getElementById('submitBtn');
+        const switchText = document.getElementById('switchText');
+        const switchBtn = document.getElementById('switchBtn');
+        const formMessage = document.getElementById('formMessage');
+        const authForm = document.getElementById('authForm');
+
+        function updateModalUI() {
+            formMessage.classList.add('hidden');
+            if (currentMode === 'login') {
+                modalTitle.textContent = 'تسجيل الدخول';
+                modalSubtitle.textContent = 'أهلاً بك مجدداً في منصة QREZA';
+                modalIcon.className = 'fa-solid fa-right-to-bracket';
+                nameField.classList.add('hidden');
+                submitBtn.textContent = 'تسجيل الدخول';
+                switchText.textContent = 'ليس لديك حساب؟';
+                switchBtn.textContent = 'إنشاء حساب جديد';
+            } else {
+                modalTitle.textContent = 'إنشاء حساب جديد';
+                modalSubtitle.textContent = 'ابدأ إدارة كروت QR الذكية من حساب واحد';
+                modalIcon.className = 'fa-solid fa-user-plus';
+                nameField.classList.remove('hidden');
+                submitBtn.textContent = 'إنشاء حساب جديد';
+                switchText.textContent = 'لديك حساب بالفعل؟';
+                switchBtn.textContent = 'تسجيل الدخول';
+            }
+        }
+
+        function openModal(mode) {
+            currentMode = mode;
+            updateModalUI();
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+            // تفعيل حركة الدخول الناعمة
+            setTimeout(() => {
+                modal.classList.remove('opacity-0');
+                modalContent.classList.remove('scale-95');
+                modalContent.classList.add('scale-100');
+            }, 10);
+            document.body.style.overflow = 'hidden';
+        }
+
+        function closeModal() {
+            modal.classList.add('opacity-0');
+            modalContent.classList.remove('scale-100');
+            modalContent.classList.add('scale-95');
+            setTimeout(() => {
+                modal.classList.add('hidden');
+                modal.classList.remove('flex');
+                document.body.style.overflow = '';
+            }, 300);
+        }
+
+        function toggleAuthMode() {
+            currentMode = currentMode === 'login' ? 'register' : 'login';
+            updateModalUI();
+        }
+
+        // إغلاق النافذة عند الضغط خارجها أو بزر Esc
+        modal.addEventListener('click', (e) => {
+            if (e.target === modal) closeModal();
+        });
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && !modal.classList.contains('hidden')) {
+                closeModal();
+            }
+        });
+
+        // محاكاة إرسال النموذج لتجربة مستخدم مريحة
+        function handleAuthSubmit(e) {
+            e.preventDefault();
+            const originalText = submitBtn.textContent;
+            submitBtn.disabled = true;
+            submitBtn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin ml-2"></i> جاري المعالجة...';
+            
+            setTimeout(() => {
+                submitBtn.disabled = false;
+                submitBtn.textContent = originalText;
+                formMessage.className = 'rounded-xl px-4 py-3 text-sm font-medium border bg-emerald-500/10 border-emerald-500/40 text-emerald-300 flex items-center gap-2';
+                formMessage.innerHTML = currentMode === 'login'
+                    ? '<i class="fa-solid fa-circle-check"></i> تم التحقق بنجاح! خدمة المصادقة مهيأة للربط بالخادم.'
+                    : '<i class="fa-solid fa-circle-check"></i> تم تجهيز بيانات الحساب الجديد بنجاح! يمكنك الآن الربط بخدمة المصادقة.';
+                formMessage.classList.remove('hidden');
+            }, 900);
+        }
+    </script>
+</body>
+</html>
+```

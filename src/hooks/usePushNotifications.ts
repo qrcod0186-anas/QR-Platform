@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import {
   pushNotificationsService,
+  type ForegroundPushPreview,
   type PushNotificationRouteTarget,
 } from '../services/notifications/pushNotificationsService';
 import type { QrCard } from '../types/card.types';
@@ -14,6 +15,10 @@ interface UsePushNotificationsOptions {
   cards: QrCard[];
   cardsViewState: AsyncViewState;
   onRefreshNotifications: () => Promise<void>;
+  onForegroundNotification?: (
+    target: PushNotificationRouteTarget,
+    preview?: ForegroundPushPreview
+  ) => void;
   onNavigateApp: (route: AppRoute) => void;
   onOpenCardDetails: (cardId: string) => void;
 }
@@ -42,6 +47,7 @@ export function usePushNotifications({
   cards,
   cardsViewState,
   onRefreshNotifications,
+  onForegroundNotification,
   onNavigateApp,
   onOpenCardDetails,
 }: UsePushNotificationsOptions) {
@@ -49,12 +55,14 @@ export function usePushNotifications({
   const cardsRef = useRef(cards);
   const cardsViewStateRef = useRef(cardsViewState);
   const onRefreshRef = useRef(onRefreshNotifications);
+  const onForegroundRef = useRef(onForegroundNotification);
   const onNavigateRef = useRef(onNavigateApp);
   const onOpenCardRef = useRef(onOpenCardDetails);
 
   cardsRef.current = cards;
   cardsViewStateRef.current = cardsViewState;
   onRefreshRef.current = onRefreshNotifications;
+  onForegroundRef.current = onForegroundNotification;
   onNavigateRef.current = onNavigateApp;
   onOpenCardRef.current = onOpenCardDetails;
 
@@ -88,7 +96,8 @@ export function usePushNotifications({
     }
 
     void pushNotificationsService.start(userId, {
-      onForegroundNotification: () => {
+      onForegroundNotification: (target, preview) => {
+        onForegroundRef.current?.(target, preview);
         void onRefreshRef.current();
       },
       onNotificationOpened: (target) => {

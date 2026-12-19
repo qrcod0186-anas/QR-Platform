@@ -543,8 +543,18 @@ export async function executeRegisterPushDeviceToken(
   }
 }
 
+export interface ForegroundPushPreview {
+  title?: string | null;
+  body?: string | null;
+  ownerUserId?: string | null;
+  receivedAt?: string | null;
+}
+
 export interface PushManagerHandlers {
-  onForegroundNotification?: (target: PushNotificationRouteTarget) => void;
+  onForegroundNotification?: (
+    target: PushNotificationRouteTarget,
+    preview?: ForegroundPushPreview
+  ) => void;
   onNotificationOpened?: (target: PushNotificationRouteTarget) => void;
 }
 
@@ -738,7 +748,19 @@ export function createPushNotificationManager(deps: PushManagerDeps) {
       (notification: PushNotificationSchema) => {
         if (generation !== startGeneration || !activeUserId) return;
         const target = parsePushNotificationTarget(notification?.data);
-        currentHandlers.onForegroundNotification?.(target);
+        const rawData = isPlainRecord(notification?.data) ? notification.data : undefined;
+        const rawOwnerId = rawData?.owner_user_id ?? rawData?.ownerUserId;
+        const ownerUserId =
+          typeof rawOwnerId === 'string' && rawOwnerId.trim().length > 0
+            ? rawOwnerId.trim()
+            : null;
+        const preview: ForegroundPushPreview = {
+          title: typeof notification?.title === 'string' ? notification.title : null,
+          body: typeof notification?.body === 'string' ? notification.body : null,
+          ownerUserId,
+          receivedAt: new Date().toISOString(),
+        };
+        currentHandlers.onForegroundNotification?.(target, preview);
       }
     );
 

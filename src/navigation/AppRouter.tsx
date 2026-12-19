@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useCallback, useRef } from 'react';
 import { LogOut, RefreshCw } from 'lucide-react';
+import { InstantNotificationModal } from '../components/notifications/InstantNotificationModal';
 import { AlertBanner } from '../components/ui/AlertBanner';
 import { Button } from '../components/ui/Button';
 import { SplashScreen } from '../components/ui/SplashScreen';
@@ -8,8 +9,12 @@ import { SurfaceCard } from '../components/ui/SurfaceCard';
 import { useAppSettings } from '../hooks/useAppSettings';
 import { useAuth } from '../hooks/useAuth';
 import { useCards } from '../hooks/useCards';
+import { useInstantNotification } from '../hooks/useInstantNotification';
 import { useNavigation } from '../hooks/useNavigation';
-import { useNotifications } from '../hooks/useNotifications';
+import {
+  useNotifications,
+  type OwnerNotificationRealtimePayload,
+} from '../hooks/useNotifications';
 import { usePushNotifications } from '../hooks/usePushNotifications';
 import { AppShellLayout } from '../layouts/AppShellLayout';
 import { AuthLayout } from '../layouts/AuthLayout';
@@ -26,6 +31,7 @@ import { CardDetailsPage } from '../pages/cards/CardDetailsPage';
 import { MyCardsPage } from '../pages/cards/MyCardsPage';
 import { HomePage } from '../pages/dashboard/HomePage';
 import type { AppRoute, AuthRoute } from '../types/navigation.types';
+import type { OwnerNotification } from '../types/service.types';
 
 export const AppRouter: React.FC = () => {
   const { settings, updateSetting, resetSettings } = useAppSettings();
@@ -57,6 +63,25 @@ export const AppRouter: React.FC = () => {
     reloadCards,
   } = useCards(authMode);
 
+  const instantHandlersRef = useRef<{
+    onLoaded: (list: OwnerNotification[]) => void;
+    onRealtime: (payload: OwnerNotificationRealtimePayload) => void;
+  }>({
+    onLoaded: () => {},
+    onRealtime: () => {},
+  });
+
+  const handleNotificationsLoadedBridge = useCallback((list: OwnerNotification[]) => {
+    instantHandlersRef.current.onLoaded(list);
+  }, []);
+
+  const handleRealtimePayloadBridge = useCallback(
+    (payload: OwnerNotificationRealtimePayload) => {
+      instantHandlersRef.current.onRealtime(payload);
+    },
+    []
+  );
+
   const {
     notifications,
     unreadCount: unreadNotificationsCount,
@@ -67,10 +92,29 @@ export const AppRouter: React.FC = () => {
     silentReloadNotifications,
     markAsRead,
     markAllAsRead,
-  } = useNotifications(authMode, user?.id);
+  } = useNotifications(authMode, user?.id, {
+    onNotificationsLoaded: handleNotificationsLoadedBridge,
+    onRealtimePayload: handleRealtimePayloadBridge,
+  });
 
   const { currentRoute, selectedCardId, navigate, openCardDetails, goBack } =
     useNavigation('welcome');
+
+  const instantNotification = useInstantNotification({
+    authMode,
+    userId: user?.id,
+    notifications,
+    cards,
+    cardsViewState: viewState,
+    onMarkAsRead: markAsRead,
+    onNavigateApp: navigate,
+    onOpenCardDetails: openCardDetails,
+  });
+
+  instantHandlersRef.current = {
+    onLoaded: instantNotification.handleNotificationsLoaded,
+    onRealtime: instantNotification.handleRealtimePayload,
+  };
 
   usePushNotifications({
     authMode,
@@ -78,6 +122,7 @@ export const AppRouter: React.FC = () => {
     cards,
     cardsViewState: viewState,
     onRefreshNotifications: silentReloadNotifications,
+    onForegroundNotification: instantNotification.handleForegroundPush,
     onNavigateApp: navigate,
     onOpenCardDetails: openCardDetails,
   });
@@ -329,6 +374,15 @@ export const AppRouter: React.FC = () => {
           onAccountDeleted={handleAccountDeleted}
         />
       )}
+      <InstantNotificationModal
+        notification={instantNotification.activeNotification}
+        queuedCount={instantNotification.queuedCount}
+        isSubmitting={instantNotification.isSubmitting}
+        actionError={instantNotification.actionError}
+        onAcknowledge={() => void instantNotification.acknowledgeNotification()}
+        onOpenCard={() => void instantNotification.openNotificationCard()}
+        onDismiss={instantNotification.dismissNotification}
+      />
     </AppShellLayout>
   );
 };

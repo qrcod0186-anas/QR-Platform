@@ -138,7 +138,16 @@ export function applyRealtimePayloadToNotificationList(
   return current;
 }
 
-export function useNotifications(authMode: AuthMode, userId?: string) {
+export interface UseNotificationsOptions {
+  onNotificationsLoaded?: (list: OwnerNotification[]) => void;
+  onRealtimePayload?: (payload: OwnerNotificationRealtimePayload) => void;
+}
+
+export function useNotifications(
+  authMode: AuthMode,
+  userId?: string,
+  options?: UseNotificationsOptions
+) {
   const [notifications, setNotifications] = useState<OwnerNotification[]>([]);
   const [viewState, setViewState] = useState<AsyncViewState>('ready');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -149,6 +158,11 @@ export function useNotifications(authMode: AuthMode, userId?: string) {
   const isLoadingInFlightRef = useRef(false);
   const queuedSilentRefreshRef = useRef(false);
   const activeUserIdRef = useRef<string | undefined>(undefined);
+  const onNotificationsLoadedRef = useRef(options?.onNotificationsLoaded);
+  const onRealtimePayloadRef = useRef(options?.onRealtimePayload);
+
+  onNotificationsLoadedRef.current = options?.onNotificationsLoaded;
+  onRealtimePayloadRef.current = options?.onRealtimePayload;
 
   const loadNotifications = useCallback(
     async (options?: { silent?: boolean }) => {
@@ -183,6 +197,7 @@ export function useNotifications(authMode: AuthMode, userId?: string) {
           setErrorMessage(null);
           setMigrationRequired(false);
           setViewState(list.length === 0 ? 'empty' : 'ready');
+          onNotificationsLoadedRef.current?.(list);
           return;
         }
 
@@ -232,6 +247,7 @@ export function useNotifications(authMode: AuthMode, userId?: string) {
             setViewState(next.length === 0 ? 'empty' : 'ready');
             return next;
           });
+          onRealtimePayloadRef.current?.(payload);
           void loadNotifications({ silent: true });
         },
         onStatusChange: (status) => {
@@ -297,7 +313,7 @@ export function useNotifications(authMode: AuthMode, userId?: string) {
   const markAsRead = useCallback(
     async (notificationId: string) => {
       const target = notifications.find((n) => n.id === notificationId);
-      if (!target || target.isRead) {
+      if (target?.isRead) {
         return { ok: true, message: '' };
       }
 

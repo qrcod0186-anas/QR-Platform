@@ -38,3 +38,118 @@
 .pt-safe {
   padding-top: env(safe-area-inset-top, 0px);
 }
+
+/* QREZA Royal Black & Gold Welcome Page Design Utilities */
+.font-cairo {
+  font-family: "Cairo", var(--font-sans);
+}
+
+.qreza-gold-text {
+  background: linear-gradient(135deg, #F4DF8F 0%, #D4AF37 45%, #AA820A 80%, #F4DF8F 100%);
+  background-size: 200% auto;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+
+.qreza-gold-bg {
+  background: linear-gradient(135deg, #F4DF8F 0%, #D4AF37 50%, #AA820A 100%);
+}
+
+.qreza-gold-bg:hover {
+  background: linear-gradient(135deg, #FFF2B2 0%, #E0BE4A 50%, #BA9215 100%);
+  box-shadow: 0 0 25px rgba(212, 175, 55, 0.35);
+}
+
+.qreza-glass-card {
+  background: linear-gradient(145deg, rgba(20, 20, 20, 0.85) 0%, rgba(13, 13, 13, 0.92) 100%);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(212, 175, 55, 0.18);
+  transition: transform 0.35s cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 0.35s cubic-bezier(0.23, 1, 0.32, 1),
+    box-shadow 0.35s cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.qreza-glass-card:hover {
+  border-color: rgba(244, 223, 143, 0.5);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.7), 0 0 25px rgba(212, 175, 55, 0.12);
+  transform: translateY(-4px);
+}
+
+.qreza-grid-bg {
+  background-image:
+    linear-gradient(to right, rgba(212, 175, 55, 0.04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(212, 175, 55, 0.04) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+
+.qreza-card-3d-wrapper {
+  perspective: 1200px;
+}
+
+.qreza-card-3d {
+  transform-style: preserve-3d;
+  transition: transform 0.16s ease-out, box-shadow 0.3s ease;
+  background: linear-gradient(135deg, #161616 0%, #0A0A0A 55%, #1A160B 100%);
+  border: 1px solid rgba(212, 175, 55, 0.45);
+  box-shadow:
+    0 25px 60px rgba(0, 0, 0, 0.85),
+    0 0 40px rgba(212, 175, 55, 0.15),
+    inset 0 1px 1px rgba(244, 223, 143, 0.4);
+}
+
+.qreza-card-shine {
+  background: radial-gradient(
+    circle at var(--mouse-x, 50%) var(--mouse-y, 50%),
+    rgba(244, 223, 143, 0.22) 0%,
+    transparent 60%
+  );
+}
+
+@keyframes qreza-float {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-14px);
+  }
+}
+
+.qreza-animate-float {
+  animation: qreza-float 6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .qreza-animate-float {
+    animation: none;
+  }
+
+  .qreza-glass-card:hover {
+    transform: none;
+  }
+}
+
+.qreza-status-dot-glow {
+  box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.7);
+  animation: qreza-status-pulse 2s infinite;
+}
+
+@keyframes qreza-status-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.7);
+  }
+  70% {
+    box-shadow: 0 0 0 8px rgba(34, 197, 94, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(34, 197, 94, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .qreza-status-dot-glow {
+    animation: none;
+  }
+}
+
