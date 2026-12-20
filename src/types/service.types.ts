@@ -11,6 +11,8 @@ import type {
   CarVehicleProfileInput,
   CarVisitorAlert,
   LiftCarVisitorBlockResult,
+  PersonalCardProfile,
+  PersonalCardProfileInput,
   QrCard,
   SubmitCarVisitorReportInput,
 } from './card.types';
@@ -140,6 +142,19 @@ export interface DatabaseServicePort {
     enabledAlertTypeKeys: string[],
     allowedAlertTypeKeys?: string[]
   ): Promise<ServiceResult<string[]>>;
+  completePersonalCardActivationV1(
+    cardId: string,
+    reservationId: string,
+    profile: PersonalCardProfileInput
+  ): Promise<ServiceResult<QrCard>>;
+  fetchPersonalCardProfile(
+    cardId: string
+  ): Promise<ServiceResult<PersonalCardProfile | null>>;
+  updatePersonalCardProfile(
+    cardId: string,
+    profileId: string,
+    profile: PersonalCardProfileInput
+  ): Promise<ServiceResult<PersonalCardProfile>>;
   pauseOwnedCard(cardId: string): Promise<ServiceResult<QrCard>>;
   resumeOwnedCard(cardId: string): Promise<ServiceResult<QrCard>>;
   deactivateOwnedCard(cardId: string): Promise<ServiceResult<QrCard>>;

@@ -12,12 +12,18 @@ import type {
   CarVisitorAlert,
   CarVisitorReportCategory,
   LiftCarVisitorBlockResult,
+  PersonalCardProfile,
+  PersonalCardProfileInput,
   QrCard,
   SubmitCarVisitorReportInput,
   ValidatedCarVehicleProfileV2Input,
   VehicleProfile,
 } from '../../types/card.types';
 import type { DatabaseServicePort, ServiceErrorCode, ServiceResult } from '../../types/service.types';
+import {
+  parsePersonalCardProfileRow,
+  validatePersonalCardProfileInput,
+} from '../../utils/personalCard';
 import {
   extractQrToken,
   isValidE164Phone,
@@ -56,6 +62,7 @@ interface RpcMyCardRow {
   service_name_ar?: unknown;
   service_name_en?: unknown;
   vehicle_profile?: unknown;
+  personal_profile?: unknown;
   notification_preferences?: unknown;
   preferences?: unknown;
   notify_on_visitor_alert?: unknown;
@@ -64,6 +71,9 @@ interface RpcMyCardRow {
   preferences_created_at?: unknown;
   preferences_updated_at?: unknown;
 }
+
+export const PERSONAL_CARD_PROFILE_COLUMNS =
+  'id, card_id, owner_user_id, honorific, full_name, job_title, bio, profile_photo_url, office_name, work_address, google_maps_url, whatsapp_url, linkedin_url, instagram_url, x_url, email, website_url, additional_links, phone_numbers, working_hours, public_visibility, created_at, updated_at';
 
 const CARD_NOTIFICATION_PREF_COLUMNS =
   'id, card_id, owner_user_id, notify_on_visitor_alert, notify_on_qr_scan, created_at, updated_at';
@@ -286,6 +296,7 @@ export function mapRpcRowToQrCard(raw: unknown): QrCard | null {
   const producedAt = asNullableString(row.produced_at);
   const activatedAt = asNullableString(row.activated_at);
   const vehicleProfile = parseVehicleProfile(row.vehicle_profile);
+  const personalProfile = parsePersonalCardProfileRow(row.personal_profile);
   const rpcNotificationPrefs = parseNotificationPreferencesFromRpcRow(
     row as Record<string, unknown>,
     cardId
@@ -305,9 +316,18 @@ export function mapRpcRowToQrCard(raw: unknown): QrCard | null {
     rawStatus === 'admin_suspended' || pauseReason === 'admin'
   );
 
-  const normalizedType = serviceCode === 'car' ? 'vehicle' : serviceCode;
+  const normalizedType =
+    serviceCode === 'car'
+      ? 'vehicle'
+      : serviceCode === 'personal'
+        ? 'personal_card'
+        : serviceCode;
   const cardTitle =
-    vehicleProfile?.vehicleLabel ?? serviceNameAr ?? serviceNameEn ?? `كارت ${serialNumber}`;
+    vehicleProfile?.vehicleLabel ??
+    personalProfile?.fullName ??
+    serviceNameAr ??
+    serviceNameEn ??
+    `كارت ${serialNumber}`;
 
   const createdAt = activatedAt ?? producedAt ?? new Date(0).toISOString();
 
@@ -328,8 +348,10 @@ export function mapRpcRowToQrCard(raw: unknown): QrCard | null {
     serviceNameAr,
     serviceNameEn,
     vehicleProfile,
+    personalProfile,
     notificationPreferences: effectivePrefs,
-    serviceSchemaStatus: vehicleProfile ? 'configured' : 'pending_schema',
+    serviceSchemaStatus:
+      vehicleProfile || personalProfile ? 'configured' : 'pending_schema',
     settings: {
       publicPageEnabled: rawStatus === 'active',
       requireScannerConfirmation: false,
@@ -1768,6 +1790,471 @@ export async function executeSaveCarEditV2(
     data: profileResult.data,
     message: 'تم حفظ بيانات السيارة وتفضيلات أنواع التنبيهات بنجاح.',
   };
+}
+
+export interface PersonalCardProfilesClientLike {
+  auth: {
+    getUser: () => Promise<{
+      data: { user: { id: string } | null };
+      error: { message: string } | null;
+    }>;
+  };
+  from: (table: string) => {
+    select: (columns: string) => {
+      eq: (col1: string, val1: string) => {
+        eq: (col2: string, val2: string) => {
+          maybeSingle: () => PromiseLike<{
+            data: unknown;
+            error: { code?: string; message?: string } | null;
+          }>;
+        };
+      };
+    };
+    update: (payload: Record<string, unknown>) => {
+      eq: (col1: string, val1: string) => {
+        eq: (col2: string, val2: string) => {
+          eq: (col3: string, val3: string) => {
+            select: (columns: string) => {
+              maybeSingle: () => PromiseLike<{
+                data: unknown;
+                error: { code?: string; message?: string } | null;
+              }>;
+            };
+          };
+        };
+      };
+    };
+  };
+}
+
+function mapPersonalProfileTableError(
+  errorCodeRaw: string | undefined,
+  messageRaw: string | undefined,
+  contextLabel: string
+): { errorCode: ServiceErrorCode; message: string } {
+  const code = (errorCodeRaw ?? '').toUpperCase();
+  const message = (messageRaw ?? '').toLowerCase();
+
+  if (isNetworkErrorMessage(message)) {
+    return {
+      errorCode: 'NETWORK_ERROR',
+      message: `تعذر الاتصال بالخادم أثناء ${contextLabel}. تحقق من اتصال الإنترنت وحاول مرة أخرى.`,
+    };
+  }
+
+  if (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    message.includes('could not find the table') ||
+    (message.includes('relation') && message.includes('does not exist'))
+  ) {
+    return {
+      errorCode: 'MIGRATION_REQUIRED',
+      message:
+        'جدول ملفات الكارت الشخصي (personal_card_profiles) غير متاح حاليًا في قاعدة البيانات.',
+    };
+  }
+
+  if (
+    code === '42501' ||
+    message.includes('permission denied') ||
+    message.includes('insufficient_privilege') ||
+    message.includes('row-level security') ||
+    message.includes('not owner') ||
+    message.includes('ownership')
+  ) {
+    return {
+      errorCode: 'PROFILE_ACCESS_DENIED',
+      message: 'لا تملك صلاحية قراءة أو تعديل ملف هذا الكارت الشخصي.',
+    };
+  }
+
+  if (
+    message.includes('not authenticated') ||
+    message.includes('jwt') ||
+    code === 'PGRST301' ||
+    code === '401'
+  ) {
+    return {
+      errorCode: 'UNAUTHENTICATED',
+      message: 'انتهت جلسة المستخدم. يرجى تسجيل الدخول مجددًا.',
+    };
+  }
+
+  if (code === '23514' || code === '22P02' || message.includes('check constraint')) {
+    return {
+      errorCode: 'INVALID_INPUT',
+      message: 'البيانات المدخلة لا تطابق قيود التحقق المعتمدة في قاعدة البيانات.',
+    };
+  }
+
+  return {
+    errorCode: 'PROFILE_QUERY_ERROR',
+    message: code
+      ? `تعذر ${contextLabel} حاليًا (رمز الخطأ: ${code}).`
+      : `تعذر ${contextLabel} حاليًا. يرجى المحاولة مرة أخرى.`,
+  };
+}
+
+/**
+ * Step 2 of two-step QR activation for `service_code === 'personal'`.
+ * Strictly invokes `public.complete_card_activation_personal_v1(p_card_id, p_reservation_id, p_profile)`.
+ * Never calls car activation RPCs or `private.activate_card_by_qr`.
+ * Never creates a manual profile row on the client.
+ */
+export async function executeCompletePersonalCardActivationV1(
+  client: DatabaseRpcClientLike | null,
+  cardId: string,
+  reservationId: string,
+  profileInput: PersonalCardProfileInput,
+  fetchOwnedCardsFn: () => Promise<ServiceResult<QrCard[]>>
+): Promise<ServiceResult<QrCard>> {
+  const cleanCardId = cardId.trim();
+  const cleanReservationId = reservationId.trim();
+  if (!cleanCardId || !cleanReservationId) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: 'بيانات حجز التفعيل غير مكتملة. يرجى إعادة مسح رمز QR.',
+    };
+  }
+
+  const validated = validatePersonalCardProfileInput(profileInput);
+  if (!validated.ok || !validated.data) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: validated.message,
+    };
+  }
+
+  const authCheck = await ensureAuthenticatedRpcClient(client);
+  if (!authCheck.ok || !client) {
+    return {
+      ok: false,
+      errorCode: authCheck.errorCode,
+      message: authCheck.message,
+    };
+  }
+
+  try {
+    const { data, error } = await client.rpc('complete_card_activation_personal_v1', {
+      p_card_id: cleanCardId,
+      p_reservation_id: cleanReservationId,
+      p_profile: validated.data,
+    });
+
+    if (error) {
+      if (isMissingRpcError(error.code, error.message)) {
+        return {
+          ok: false,
+          errorCode: 'MIGRATION_REQUIRED',
+          message:
+            'دالة تفعيل الكارت الشخصي (complete_card_activation_personal_v1) غير متوفرة أو غير مطابقة للتوقيع المتوقع في قاعدة البيانات حاليًا.',
+        };
+      }
+      const mapped = mapRpcError(
+        error.code,
+        error.message,
+        'حفظ بيانات الكارت الشخصي وتفعيله'
+      );
+      return {
+        ok: false,
+        errorCode: mapped.errorCode,
+        message: mapped.message,
+      };
+    }
+
+    const unwrapped = unwrapRpcPayload(data);
+    if (!unwrapped) {
+      return {
+        ok: false,
+        errorCode: 'RPC_INVALID_RESPONSE',
+        message: 'لم يؤكد الخادم إتمام تفعيل الكارت الشخصي.',
+      };
+    }
+
+    const payloadError = extractFailureFromPayload(
+      unwrapped,
+      'حفظ بيانات الكارت الشخصي وتفعيله'
+    );
+    if (payloadError) {
+      return {
+        ok: false,
+        errorCode: payloadError.errorCode,
+        message: payloadError.message,
+      };
+    }
+
+    const candidateRecord = isPlainRecord(unwrapped.card)
+      ? unwrapped.card
+      : isPlainRecord(unwrapped.data)
+        ? unwrapped.data
+        : unwrapped;
+
+    const mappedDirectCard = mapRpcRowToQrCard(candidateRecord);
+    if (mappedDirectCard) {
+      if (mappedDirectCard.status !== 'active') {
+        return {
+          ok: false,
+          errorCode: 'CARD_UNAVAILABLE',
+          message: 'لم تتحول حالة الكارت إلى مفعّل بعد حفظ البيانات.',
+        };
+      }
+      return {
+        ok: true,
+        data: mappedDirectCard,
+        message: 'تم حفظ بيانات الكارت الشخصي وتفعيله بنجاح.',
+      };
+    }
+
+    const explicitSuccess =
+      unwrapped.ok === true ||
+      unwrapped.success === true ||
+      unwrapped.activated === true ||
+      asNonEmptyString(candidateRecord.status) === 'active';
+
+    const returnedCardId =
+      asNonEmptyString(candidateRecord.card_id) ??
+      asNonEmptyString(candidateRecord.id) ??
+      cleanCardId;
+
+    if (!explicitSuccess) {
+      return {
+        ok: false,
+        errorCode: 'RPC_INVALID_RESPONSE',
+        message: 'استجابة الخادم لم تؤكد إتمام تفعيل الكارت الشخصي.',
+      };
+    }
+
+    const cardsResult = await fetchOwnedCardsFn();
+    if (!cardsResult.ok) {
+      return {
+        ok: false,
+        errorCode: cardsResult.errorCode ?? 'RPC_INVALID_RESPONSE',
+        message: 'تعذر التحقق من الكارت الشخصي المفعّل عبر قائمة كروتك.',
+      };
+    }
+
+    const matchedCard = (cardsResult.data ?? []).find((c) => c.id === returnedCardId);
+    if (!matchedCard || matchedCard.status !== 'active') {
+      return {
+        ok: false,
+        errorCode: 'RPC_INVALID_RESPONSE',
+        message: 'لم يؤكد الخادم ظهور الكارت الشخصي ككارت مفعّل في حسابك.',
+      };
+    }
+
+    return {
+      ok: true,
+      data: matchedCard,
+      message: 'تم حفظ بيانات الكارت الشخصي وتفعيله بنجاح.',
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    return {
+      ok: false,
+      errorCode: isNetworkErrorMessage(msg) ? 'NETWORK_ERROR' : 'RPC_ERROR',
+      message: isNetworkErrorMessage(msg)
+        ? 'تعذر الاتصال بالخادم لتفعيل الكارت الشخصي. تحقق من الإنترنت.'
+        : 'حدث خطأ غير متوقع أثناء تفعيل الكارت الشخصي.',
+    };
+  }
+}
+
+/**
+ * Reads an owned personal card profile from `public.personal_card_profiles`
+ * strictly scoped to both `card_id` and the authenticated `owner_user_id`.
+ * Returns `data: null` (with `ok: true`) when no profile row exists yet.
+ */
+export async function executeFetchPersonalCardProfile(
+  client: PersonalCardProfilesClientLike | null,
+  cardId: string
+): Promise<ServiceResult<PersonalCardProfile | null>> {
+  const cleanCardId = cardId.trim();
+  if (!cleanCardId) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: 'معرّف الكارت مطلوب لقراءة بيانات الكارت الشخصي.',
+    };
+  }
+
+  const authCheck = await ensureAuthenticatedRpcClient(
+    client as unknown as DatabaseRpcClientLike | null
+  );
+  if (!authCheck.ok || !authCheck.data || !client) {
+    return {
+      ok: false,
+      errorCode: authCheck.errorCode,
+      message: authCheck.message,
+    };
+  }
+
+  try {
+    const { data, error } = await client
+      .from('personal_card_profiles')
+      .select(PERSONAL_CARD_PROFILE_COLUMNS)
+      .eq('card_id', cleanCardId)
+      .eq('owner_user_id', authCheck.data.userId)
+      .maybeSingle();
+
+    if (error) {
+      const mapped = mapPersonalProfileTableError(
+        error.code,
+        error.message,
+        'قراءة بيانات الكارت الشخصي'
+      );
+      return {
+        ok: false,
+        errorCode: mapped.errorCode,
+        message: mapped.message,
+      };
+    }
+
+    if (!data) {
+      return {
+        ok: true,
+        data: null,
+        message: 'لا يوجد ملف شخصي محفوظ لهذا الكارت بعد.',
+      };
+    }
+
+    const parsed = parsePersonalCardProfileRow(data);
+    if (!parsed) {
+      return {
+        ok: false,
+        errorCode: 'RPC_INVALID_RESPONSE',
+        message: 'بيانات ملف الكارت الشخصي المستلمة غير مكتملة أو غير صالحة.',
+      };
+    }
+
+    if (parsed.ownerUserId && parsed.ownerUserId !== authCheck.data.userId) {
+      return {
+        ok: false,
+        errorCode: 'PROFILE_ACCESS_DENIED',
+        message: 'لا تملك صلاحية الوصول إلى ملف هذا الكارت الشخصي.',
+      };
+    }
+
+    return {
+      ok: true,
+      data: parsed,
+      message: 'تم تحميل بيانات الكارت الشخصي بنجاح.',
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    return {
+      ok: false,
+      errorCode: isNetworkErrorMessage(msg) ? 'NETWORK_ERROR' : 'PROFILE_QUERY_ERROR',
+      message: isNetworkErrorMessage(msg)
+        ? 'تعذر الاتصال بالخادم لقراءة بيانات الكارت الشخصي. تحقق من الإنترنت.'
+        : 'حدث خطأ غير متوقع أثناء قراءة بيانات الكارت الشخصي.',
+    };
+  }
+}
+
+/**
+ * Updates an existing owned row in `public.personal_card_profiles`.
+ * - Strictly uses UPDATE (never upsert/insert).
+ * - Never sends `id`, `card_id`, `owner_user_id`, `created_at`, or `updated_at`.
+ * - Scopes by `id`, `card_id`, and authenticated `owner_user_id`.
+ * - Never reports success if 0 rows were updated.
+ */
+export async function executeUpdatePersonalCardProfile(
+  client: PersonalCardProfilesClientLike | null,
+  cardId: string,
+  profileId: string,
+  profileInput: PersonalCardProfileInput
+): Promise<ServiceResult<PersonalCardProfile>> {
+  const cleanCardId = cardId.trim();
+  const cleanProfileId = profileId.trim();
+  if (!cleanCardId || !cleanProfileId) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: 'معرّف الكارت ومعرّف الملف مطلوبان لحفظ التعديلات.',
+    };
+  }
+
+  const validated = validatePersonalCardProfileInput(profileInput);
+  if (!validated.ok || !validated.data) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_INPUT',
+      message: validated.message,
+    };
+  }
+
+  const authCheck = await ensureAuthenticatedRpcClient(
+    client as unknown as DatabaseRpcClientLike | null
+  );
+  if (!authCheck.ok || !authCheck.data || !client) {
+    return {
+      ok: false,
+      errorCode: authCheck.errorCode,
+      message: authCheck.message,
+    };
+  }
+
+  try {
+    const updatePayload: Record<string, unknown> = { ...validated.data };
+
+    const { data, error } = await client
+      .from('personal_card_profiles')
+      .update(updatePayload)
+      .eq('id', cleanProfileId)
+      .eq('card_id', cleanCardId)
+      .eq('owner_user_id', authCheck.data.userId)
+      .select(PERSONAL_CARD_PROFILE_COLUMNS)
+      .maybeSingle();
+
+    if (error) {
+      const mapped = mapPersonalProfileTableError(
+        error.code,
+        error.message,
+        'حفظ تعديلات الكارت الشخصي'
+      );
+      return {
+        ok: false,
+        errorCode: mapped.errorCode,
+        message: mapped.message,
+      };
+    }
+
+    if (!data) {
+      return {
+        ok: false,
+        errorCode: 'PROFILE_ACCESS_DENIED',
+        message:
+          'لم يتم تأكيد حفظ التعديلات. قد لا يكون الملف موجودًا أو لا تملك صلاحية تعديله.',
+      };
+    }
+
+    const parsed = parsePersonalCardProfileRow(data);
+    if (!parsed) {
+      return {
+        ok: false,
+        errorCode: 'RPC_INVALID_RESPONSE',
+        message: 'تم الحفظ لكن تعذر قراءة البيانات المحدّثة بشكل صحيح.',
+      };
+    }
+
+    return {
+      ok: true,
+      data: parsed,
+      message: 'تم حفظ تعديلات الكارت الشخصي وإعدادات الظهور بنجاح.',
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    return {
+      ok: false,
+      errorCode: isNetworkErrorMessage(msg) ? 'NETWORK_ERROR' : 'PROFILE_QUERY_ERROR',
+      message: isNetworkErrorMessage(msg)
+        ? 'تعذر الاتصال بالخادم لحفظ تعديلات الكارت الشخصي. تحقق من الإنترنت.'
+        : 'حدث خطأ غير متوقع أثناء حفظ تعديلات الكارت الشخصي.',
+    };
+  }
 }
 
 export type CardLifecycleAction = 'pause' | 'resume' | 'deactivate' | 'relinquish';
@@ -3389,6 +3876,42 @@ class SupabaseDatabaseService implements DatabaseServicePort {
       cardId,
       enabledAlertTypeKeys,
       allowedAlertTypeKeys
+    );
+  }
+
+  async completePersonalCardActivationV1(
+    cardId: string,
+    reservationId: string,
+    profile: PersonalCardProfileInput
+  ): Promise<ServiceResult<QrCard>> {
+    return executeCompletePersonalCardActivationV1(
+      supabase as unknown as DatabaseRpcClientLike | null,
+      cardId,
+      reservationId,
+      profile,
+      () => this.fetchOwnedCards()
+    );
+  }
+
+  async fetchPersonalCardProfile(
+    cardId: string
+  ): Promise<ServiceResult<PersonalCardProfile | null>> {
+    return executeFetchPersonalCardProfile(
+      supabase as unknown as PersonalCardProfilesClientLike | null,
+      cardId
+    );
+  }
+
+  async updatePersonalCardProfile(
+    cardId: string,
+    profileId: string,
+    profile: PersonalCardProfileInput
+  ): Promise<ServiceResult<PersonalCardProfile>> {
+    return executeUpdatePersonalCardProfile(
+      supabase as unknown as PersonalCardProfilesClientLike | null,
+      cardId,
+      profileId,
+      profile
     );
   }
 

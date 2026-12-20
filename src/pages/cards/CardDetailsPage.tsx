@@ -19,20 +19,33 @@ import {
 } from '../../components/cards/CarVehicleProfileForm';
 import { CarVisitorAlertsSection } from '../../components/cards/CarVisitorAlertsSection';
 import { CardTypeIcon } from '../../components/cards/CardTypeIcon';
+import {
+  PersonalCardDetailsView,
+  PersonalCardVisibilityList,
+} from '../../components/cards/PersonalCardDetailsView';
+import {
+  PersonalCardProfileForm,
+  type PersonalFormFeedbackBanner,
+} from '../../components/cards/PersonalCardProfileForm';
 import { AlertBanner } from '../../components/ui/AlertBanner';
 import { Button } from '../../components/ui/Button';
 import { ModalSheet } from '../../components/ui/ModalSheet';
-import { EmptyState } from '../../components/ui/StateViews';
+import { EmptyState, LoadingState } from '../../components/ui/StateViews';
 import { SurfaceCard } from '../../components/ui/SurfaceCard';
 import { TextInput } from '../../components/ui/TextInput';
 import { ToggleSwitch } from '../../components/ui/ToggleSwitch';
 import { useCarAlertTypes } from '../../hooks/useCarAlertTypes';
+import { usePersonalCardProfile } from '../../hooks/usePersonalCardProfile';
 import { cardServiceRegistry } from '../../services/cards/cardServiceRegistry';
 import {
   databaseService,
   executeSaveCarEditV2,
 } from '../../services/database/databaseService';
-import type { CarVehicleProfileInput, QrCard } from '../../types/card.types';
+import type {
+  CarVehicleProfileInput,
+  PersonalCardProfileInput,
+  QrCard,
+} from '../../types/card.types';
 import type { AppRoute } from '../../types/navigation.types';
 import { cn } from '../../utils/cn';
 import {
@@ -67,6 +80,9 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
   const [editModalFeedback, setEditModalFeedback] = useState<CarFormFeedbackBanner | null>(
     null
   );
+  const [isPersonalEditModalOpen, setIsPersonalEditModalOpen] = useState(false);
+  const [personalEditFeedback, setPersonalEditFeedback] =
+    useState<PersonalFormFeedbackBanner | null>(null);
   const [partialAlertRetryState, setPartialAlertRetryState] = useState<{
     alertTypeKeys: string[];
     allowedAlertTypeKeys: string[];
@@ -81,16 +97,27 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
   const isVehicleCard = Boolean(
     card && (card.type === 'vehicle' || card.serviceCode === 'car')
   );
+  const isPersonalCard = Boolean(
+    card && (card.type === 'personal_card' || card.serviceCode === 'personal')
+  );
   const {
     alertTypes: carAlertTypes,
     status: carAlertTypesStatus,
     errorMessage: carAlertTypesError,
     reloadAlertTypes: reloadCarAlertTypes,
   } = useCarAlertTypes(isVehicleCard);
+  const {
+    profile: personalProfile,
+    status: personalProfileStatus,
+    errorMessage: personalProfileError,
+    reloadProfile: reloadPersonalProfile,
+  } = usePersonalCardProfile(card?.id, isPersonalCard);
 
   useEffect(() => {
     setOpenSection(null);
     setEditModalFeedback(null);
+    setPersonalEditFeedback(null);
+    setIsPersonalEditModalOpen(false);
     setPartialAlertRetryState(null);
   }, [card?.id]);
 
@@ -119,6 +146,43 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
     setEditModalFeedback(null);
     setPartialAlertRetryState(null);
     setIsEditModalOpen(true);
+  };
+
+  const openPersonalEditModal = () => {
+    setPersonalEditFeedback(null);
+    setIsPersonalEditModalOpen(true);
+  };
+
+  const handleSavePersonalProfile = async (input: PersonalCardProfileInput) => {
+    if (isBusy || !personalProfile) return;
+    setIsBusy(true);
+    setActionFeedback(null);
+    setPersonalEditFeedback(null);
+    try {
+      const res = await databaseService.updatePersonalCardProfile(
+        card.id,
+        personalProfile.id,
+        input
+      );
+      if (res.ok && res.data) {
+        await reloadPersonalProfile();
+        await onCardsChanged();
+        setIsPersonalEditModalOpen(false);
+        setActionFeedback({
+          type: 'success',
+          title: 'تم تحديث الكارت الشخصي',
+          message: res.message,
+        });
+      } else {
+        setPersonalEditFeedback({
+          type: res.errorCode === 'MIGRATION_REQUIRED' ? 'warning' : 'error',
+          title: 'تعذر حفظ تعديلات الكارت الشخصي',
+          message: res.message,
+        });
+      }
+    } finally {
+      setIsBusy(false);
+    }
   };
 
   const handleCopySerial = async (value: string) => {
@@ -430,6 +494,20 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
               </Button>
             )}
 
+            {statusMeta.canUserEdit &&
+              isPersonalCard &&
+              personalProfileStatus === 'ready' &&
+              personalProfile && (
+                <Button
+                  variant="outline"
+                  onClick={openPersonalEditModal}
+                  disabled={isBusy}
+                  leadingIcon={<Edit3 className="h-4 w-4" aria-hidden="true" />}
+                >
+                  تعديل بيانات الكارت
+                </Button>
+              )}
+
             {statusMeta.canUserPause && (
               <Button
                 variant="secondary"
@@ -518,6 +596,18 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
               تعديل
             </button>
           )}
+          {statusMeta.canUserEdit &&
+            isPersonalCard &&
+            personalProfileStatus === 'ready' &&
+            personalProfile && (
+              <button
+                type="button"
+                onClick={openPersonalEditModal}
+                className="text-xs font-bold text-[#E5C76B] hover:text-[#F3D578] hover:underline cursor-pointer"
+              >
+                تعديل
+              </button>
+            )}
         </div>
 
         {vehicleProfile ? (
@@ -587,6 +677,33 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
             title="ملف المركبة غير مضاف حاليًا"
             message="لم تُسجل بيانات مركبة نشطة لهذا الكارت حاليًا."
           />
+        ) : isPersonalCard ? (
+          personalProfileStatus === 'loading' ? (
+            <LoadingState message="جارٍ تحميل بيانات الكارت الشخصي..." />
+          ) : personalProfileStatus === 'error' ? (
+            <AlertBanner
+              variant="error"
+              title="تعذر تحميل ملف الكارت الشخصي"
+              message={personalProfileError ?? 'تعذر قراءة بيانات هذا الكارت حاليًا.'}
+              action={
+                <Button
+                  size="md"
+                  variant="outline"
+                  onClick={() => void reloadPersonalProfile()}
+                >
+                  إعادة المحاولة
+                </Button>
+              }
+            />
+          ) : personalProfileStatus === 'missing' || !personalProfile ? (
+            <AlertBanner
+              variant="warning"
+              title="لا يوجد ملف شخصي محفوظ لهذا الكارت بعد"
+              message="الكارت مسجل ككارت شخصي لكن لا يوجد سجل بيانات مرتبط به حاليًا في قاعدة البيانات. لا ينشئ التطبيق سجلًا يدويًا خارج مسار التفعيل."
+            />
+          ) : (
+            <PersonalCardDetailsView profile={personalProfile} />
+          )
         ) : (
           <p className="text-sm leading-relaxed text-[#C8C0AA]">
             {serviceDef.shortDescriptionAr}
@@ -616,12 +733,18 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
               <Shield className="mt-0.5 h-5 w-5 shrink-0 text-[#D4AF37]" aria-hidden="true" />
               <div className="space-y-0.5 min-w-0">
                 <h3 className="text-base font-bold text-[#F3D578]">
-                  {vehicleProfile ? 'إعدادات الظهور للمركبة' : 'إعدادات الكارت المستقلة'}
+                  {vehicleProfile
+                    ? 'إعدادات الظهور للمركبة'
+                    : isPersonalCard
+                      ? 'الحقول التي تظهر للزائر'
+                      : 'إعدادات الكارت المستقلة'}
                 </h3>
                 <p className="text-xs text-[#A69E88]">
                   {vehicleProfile
                     ? 'التحكم في البيانات التي تظهر للزائر عند مسح كارت المركبة.'
-                    : 'إعدادات العرض والخصوصية الأساسية لهذا الكارت.'}
+                    : isPersonalCard
+                      ? 'التحكم في الحقول الظاهرة أو المخفية في الكارت الشخصي عند المسح.'
+                      : 'إعدادات العرض والخصوصية الأساسية لهذا الكارت.'}
                 </p>
               </div>
             </div>
@@ -697,6 +820,18 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
                       disabled
                     />
                   </div>
+                ) : isPersonalCard ? (
+                  personalProfileStatus === 'ready' && personalProfile ? (
+                    <PersonalCardVisibilityList profile={personalProfile} />
+                  ) : personalProfileStatus === 'loading' ? (
+                    <LoadingState message="جارٍ تحميل إعدادات الظهور..." />
+                  ) : (
+                    <AlertBanner
+                      variant="info"
+                      title="إعدادات الظهور غير متوفرة حاليًا"
+                      message="لا يوجد ملف شخصي محفوظ لعرض إعدادات ظهوره للزائر."
+                    />
+                  )
                 ) : (
                   <div className="divide-y divide-[#D4AF37]/15">
                     <ToggleSwitch
@@ -969,6 +1104,34 @@ export const CardDetailsPage: React.FC<CardDetailsPageProps> = ({
           }}
         />
       </ModalSheet>
+
+      {/* Edit Personal Card Profile Modal */}
+      {isPersonalCard && personalProfile && (
+        <ModalSheet
+          isOpen={isPersonalEditModalOpen}
+          onClose={() => {
+            if (!isBusy) {
+              setIsPersonalEditModalOpen(false);
+              setPersonalEditFeedback(null);
+            }
+          }}
+          title="تعديل بيانات الكارت الشخصي وإعدادات الظهور"
+        >
+          <PersonalCardProfileForm
+            mode="edit"
+            initialProfile={personalProfile}
+            isSubmitting={isBusy}
+            feedbackBanner={personalEditFeedback}
+            onSubmit={handleSavePersonalProfile}
+            onCancel={() => {
+              if (!isBusy) {
+                setIsPersonalEditModalOpen(false);
+                setPersonalEditFeedback(null);
+              }
+            }}
+          />
+        </ModalSheet>
+      )}
 
       {/* Deactivate Card Confirmation Modal */}
       <ModalSheet

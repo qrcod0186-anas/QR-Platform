@@ -90,7 +90,12 @@ export const MyCardsPage: React.FC<MyCardsPageProps> = ({
         }
       }
 
-      const normalizedType = card.type === 'car' ? 'vehicle' : card.type;
+      const normalizedType =
+        card.type === 'car'
+          ? 'vehicle'
+          : card.type === 'personal'
+            ? 'personal_card'
+            : card.type;
       if (typeFilter !== 'all' && normalizedType !== typeFilter) return false;
       if (query) {
         const matchesTitle = card.title.toLowerCase().includes(query);

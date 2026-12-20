@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Clock,
   CreditCard,
+  IdCard,
   Loader2,
   QrCode,
   RotateCw,
@@ -14,6 +15,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { CarVehicleProfileForm } from '../../components/cards/CarVehicleProfileForm';
+import { PersonalCardProfileForm } from '../../components/cards/PersonalCardProfileForm';
 import { AlertBanner } from '../../components/ui/AlertBanner';
 import { Button } from '../../components/ui/Button';
 import { SurfaceCard } from '../../components/ui/SurfaceCard';
@@ -24,6 +26,7 @@ import { databaseService } from '../../services/database/databaseService';
 import type {
   CardReservation,
   CarVehicleProfileInput,
+  PersonalCardProfileInput,
   QrCard,
 } from '../../types/card.types';
 import type { AppRoute } from '../../types/navigation.types';
@@ -246,6 +249,53 @@ export const AddCardPage: React.FC<AddCardPageProps> = ({
     }
   };
 
+  const handleCompletePersonalActivation = async (
+    profileInput: PersonalCardProfileInput
+  ) => {
+    if (!reservation || isCompleting || reservation.serviceCode !== 'personal') return;
+
+    setIsCompleting(true);
+    setActivationResult(null);
+
+    try {
+      const result = await databaseService.completePersonalCardActivationV1(
+        reservation.cardId,
+        reservation.reservationId,
+        profileInput
+      );
+
+      if (result.ok && result.data) {
+        const refreshed = await onCardActivated();
+        const cardPrefs = result.data.notificationPreferences;
+        setReservation(null);
+        setActivatedCard(result.data);
+        setNotifyOnVisitorAlert(cardPrefs?.notifyOnVisitorAlert ?? true);
+        setNotifyOnQrScan(cardPrefs?.notifyOnQrScan ?? false);
+        setPrefSaveState(cardPrefs?.hasSavedRecord ? 'saved' : 'idle');
+        setPrefErrorMessage(null);
+        setActivationResult({
+          type: 'success',
+          title: 'تم حفظ بيانات الكارت الشخصي وتفعيله بنجاح',
+          message: refreshed
+            ? `أصبح الكارت الشخصي (${result.data.serialNumber}) نشطًا الآن ومرتبطًا بملفك في حسابك.`
+            : `تم تفعيل الكارت الشخصي (${result.data.serialNumber}) على الخادم. يمكنك ضبط تفضيلات الإشعارات أدناه أو فتح الكارت مباشرة.`,
+          card: result.data,
+        });
+      } else {
+        if (result.errorCode === 'RESERVATION_EXPIRED') {
+          setReservation(null);
+        }
+        setActivationResult({
+          type: result.errorCode === 'MIGRATION_REQUIRED' ? 'warning' : 'error',
+          title: 'لم يتم تفعيل الكارت الشخصي',
+          message: result.message,
+        });
+      }
+    } finally {
+      setIsCompleting(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {activationResult && (
@@ -393,14 +443,22 @@ export const AddCardPage: React.FC<AddCardPageProps> = ({
           <div className="flex flex-col justify-between gap-4 border-b border-[#D4AF37]/15 pb-4 sm:flex-row sm:items-center">
             <div className="flex items-start gap-3">
               <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-[#D4AF37]/35 bg-[#D4AF37]/15 text-[#F3D578]">
-                <CarFront className="h-5 w-5" aria-hidden="true" />
+                {reservation.serviceCode === 'personal' ? (
+                  <IdCard className="h-5 w-5" aria-hidden="true" />
+                ) : (
+                  <CarFront className="h-5 w-5" aria-hidden="true" />
+                )}
               </div>
               <div className="space-y-1">
                 <span className="inline-block text-xs font-bold text-[#D4AF37]">
                   الخطوة 2 من 2 · إكمال بيانات الخدمة
                 </span>
                 <h2 className="text-lg font-extrabold text-[#F3D578]">
-                  {reservation.serviceNameAr ?? 'كارت سيارة'} ({reservation.serialNumber})
+                  {reservation.serviceNameAr ??
+                    (reservation.serviceCode === 'personal'
+                      ? 'الكارت الشخصي'
+                      : 'كارت سيارة')}{' '}
+                  ({reservation.serialNumber})
                 </h2>
                 <p className="text-xs text-[#A69E88]">
                   تم حجز الكارت مؤقتًا لحسابك ولن يتفعل حتى تحفظ بيانات الخدمة المطلوبة.
@@ -425,6 +483,13 @@ export const AddCardPage: React.FC<AddCardPageProps> = ({
               onRetryAlertTypes={() => void reloadCarAlertTypes()}
               isSubmitting={isCompleting}
               onSubmit={handleCompleteCarActivation}
+              onCancel={() => void handleCancelReservation()}
+            />
+          ) : reservation.serviceCode === 'personal' ? (
+            <PersonalCardProfileForm
+              mode="activate"
+              isSubmitting={isCompleting}
+              onSubmit={handleCompletePersonalActivation}
               onCancel={() => void handleCancelReservation()}
             />
           ) : (

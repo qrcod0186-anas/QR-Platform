@@ -103,6 +103,126 @@ export interface ValidatedCarVehicleProfileV2Input {
   enabledAlertTypeKeys: string[];
 }
 
+export type PersonalCardDayKey =
+  | 'saturday'
+  | 'sunday'
+  | 'monday'
+  | 'tuesday'
+  | 'wednesday'
+  | 'thursday'
+  | 'friday';
+
+export interface PersonalCardPhoneItem {
+  number: string;
+  label?: string;
+}
+
+export interface PersonalCardAdditionalLink {
+  title: string;
+  url: string;
+}
+
+export interface PersonalCardWorkingDayHours {
+  open: string;
+  close: string;
+  closed: boolean;
+}
+
+export type PersonalCardWorkingHours = Partial<
+  Record<PersonalCardDayKey, PersonalCardWorkingDayHours>
+>;
+
+export type PersonalCardVisibilityKey =
+  | 'honorific'
+  | 'full_name'
+  | 'job_title'
+  | 'bio'
+  | 'profile_photo_url'
+  | 'office_name'
+  | 'work_address'
+  | 'google_maps_url'
+  | 'phone_numbers'
+  | 'whatsapp_url'
+  | 'linkedin_url'
+  | 'instagram_url'
+  | 'x_url'
+  | 'email'
+  | 'website_url'
+  | 'additional_links'
+  | 'working_hours';
+
+export type PersonalCardPublicVisibility = Partial<
+  Record<PersonalCardVisibilityKey, boolean>
+>;
+
+export interface PersonalCardProfile {
+  id: string;
+  cardId: string;
+  ownerUserId?: string;
+  honorific: string | null;
+  fullName: string;
+  jobTitle: string | null;
+  bio: string | null;
+  profilePhotoUrl: string | null;
+  officeName: string | null;
+  workAddress: string | null;
+  googleMapsUrl: string | null;
+  whatsappUrl: string | null;
+  linkedinUrl: string | null;
+  instagramUrl: string | null;
+  xUrl: string | null;
+  email: string | null;
+  websiteUrl: string | null;
+  additionalLinks: PersonalCardAdditionalLink[];
+  phoneNumbers: PersonalCardPhoneItem[];
+  workingHours: PersonalCardWorkingHours;
+  publicVisibility: PersonalCardPublicVisibility;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface PersonalCardProfileInput {
+  honorific?: string;
+  fullName: string;
+  jobTitle?: string;
+  bio?: string;
+  profilePhotoUrl?: string;
+  officeName?: string;
+  workAddress?: string;
+  googleMapsUrl?: string;
+  whatsappUrl?: string;
+  linkedinUrl?: string;
+  instagramUrl?: string;
+  xUrl?: string;
+  email?: string;
+  websiteUrl?: string;
+  additionalLinks: PersonalCardAdditionalLink[];
+  phoneNumbers: PersonalCardPhoneItem[];
+  workingHours: PersonalCardWorkingHours;
+  publicVisibility: PersonalCardPublicVisibility;
+}
+
+export interface PersonalCardProfilePayload {
+  honorific: string | null;
+  full_name: string;
+  job_title: string | null;
+  bio: string | null;
+  profile_photo_url: string | null;
+  office_name: string | null;
+  work_address: string | null;
+  google_maps_url: string | null;
+  whatsapp_url: string | null;
+  linkedin_url: string | null;
+  instagram_url: string | null;
+  x_url: string | null;
+  email: string | null;
+  website_url: string | null;
+  additional_links: PersonalCardAdditionalLink[];
+  phone_numbers: PersonalCardPhoneItem[];
+  working_hours: PersonalCardWorkingHours;
+  public_visibility: PersonalCardPublicVisibility;
+}
+
 export interface CardReservation {
   reservationId: string;
   cardId: string;
@@ -133,6 +253,7 @@ export interface QrCard {
   serviceNameAr?: string;
   serviceNameEn?: string;
   vehicleProfile?: VehicleProfile | null;
+  personalProfile?: PersonalCardProfile | null;
   notificationPreferences?: CardNotificationPreferences;
   /** Indicates whether service-specific data is configured or pending */
   serviceSchemaStatus: 'pending_schema' | 'configured';

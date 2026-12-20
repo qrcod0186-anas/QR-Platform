@@ -24,7 +24,8 @@ class CardServiceRegistry {
   }
 
   getByType(typeId: CardTypeId): CardServiceDefinition {
-    const normalizedTypeId = typeId === 'car' ? 'vehicle' : typeId;
+    const normalizedTypeId =
+      typeId === 'car' ? 'vehicle' : typeId === 'personal' ? 'personal_card' : typeId;
     return (
       this.definitions.get(normalizedTypeId) ?? {
         typeId,
